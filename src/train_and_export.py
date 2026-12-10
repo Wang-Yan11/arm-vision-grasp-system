@@ -324,9 +324,9 @@ def train_and_export(epochs: int = 15, batch: int = 16, skip_train: bool = False
 
 
 def _plot_stage2_report(ep_list, box_loss, map50_list, summary, hard3, out_path: Path) -> None:
-    fig = plt.figure(figsize=(14.2, 8.6), dpi=180)
+    fig = plt.figure(figsize=(14.4, 8.6), dpi=180)
     fig.patch.set_facecolor("#F8FAFC")
-    gs = fig.add_gridspec(2, 3, height_ratios=[1.05, 1.0], hspace=0.35, wspace=0.25)
+    gs = fig.add_gridspec(2, 3, height_ratios=[1.05, 1.0], hspace=0.36, wspace=0.44)
 
     # Top-Left: Training Box Loss & mAP50
     ax1 = fig.add_subplot(gs[0, 0:2])
