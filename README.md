@@ -18,7 +18,7 @@ arm_vision_grasp_system/
 
 ## 当前进度
 - [x] **Stage 1**：完成需求基线 (`docs/01_requirements.md`)、标准工程目录、Git 版本管理与配置安检模块 (`src/config_loader.py`)
-- [ ] **Stage 2**：RTX 5060 微调 YOLO 目标检测 + ONNX 导出精度/速度对齐
+- [x] **Stage 2**：RTX 5060 微调桌面 4 类工件 YOLO (`src/train_and_export.py`) + ONNX 导出精度对齐（误差 < 0.2 px）与三引擎速度压测
 - [ ] **Stage 3**：多线程实时视频流引擎（`Latest` vs `FIFO` 队列延迟压测）
 - [ ] **Stage 4**：手眼标定坐标换算 + 机械臂标准插槽与工作空间软限位
 - [ ] **Stage 5**：行为树 + 原子技能库 + 置信度三段路由 + 混沌故障注入与证据包

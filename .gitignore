@@ -9,6 +9,7 @@ venv/
 
 # 大体积数据集、模型权重与运行输出（GitHub 不传大文件）
 data/raw/
+data/desktop_objects/
 weights/*.pt
 weights/*.onnx
 outputs/
