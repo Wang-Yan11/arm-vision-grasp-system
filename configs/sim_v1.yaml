@@ -1,0 +1,50 @@
+# ==============================================================================
+# 旗舰项目 1 配置文件：V1.0 电脑模拟臂独立闭环环境
+# 规范（对应模块 5.6）：所有配置必须写清【版本号 + 适用环境 + 物理单位】！
+# 以后去实验室切真机，只需复制本文件为 real_arm_v1_5.yaml，代码一行不用改！
+# ==============================================================================
+
+meta:
+  config_version: "1.0.0"          # 配置基线版本号
+  environment: "sim_windows_5060"  # 适用环境：simulation / lab_real_arm
+  description: "V1.0 桌面模拟机械臂视觉抓取默认配置"
+
+# 1. 相机与实时视频流旋钮（Stage 3 使用）
+camera:
+  source: "0"                      # "0" 表示笔记本默认摄像头，也可填视频路径如 "data/demo.mp4"
+  width_px: 640                    # 单位：像素 (px)
+  height_px: 480                   # 单位：像素 (px)
+  fps: 30                          # 单位：帧/秒 (Hz)
+  queue_mode: "latest"             # "latest"(丢旧帧保实时) 或 "fifo"(先进先出，用来做卡顿对比实验)
+
+# 2. 视觉检测与推理部署旋钮（Stage 2 & 3 使用）
+detector:
+  backend: "onnx"                  # 推理引擎："pytorch" 或 "onnx"
+  weights_path: "weights/best.onnx"
+  input_size_px: 640               # 模型输入正方形边长，单位：像素 (px)
+  conf_threshold: 0.35             # 最低入围置信度门槛（0~1）
+  iou_threshold: 0.65              # NMS 重叠框去重阈值（0~1）
+
+# 3. 置信度三段路由与容错重试旋钮（Stage 5 使用）
+decision:
+  high_conf_thresh: 0.75           # >= 0.75：高置信，直接自动放行抓取
+  low_conf_thresh: 0.40            # 0.40 ~ 0.75：中置信，送人工复核队列；< 0.40：低置信，触发重拍/重试
+  max_retries: 3                   # 失败最大重试次数（铁律：2~3 次，严禁设太大死循环！）
+  task_timeout_sec: 15.0           # 单次抓取任务最长超时时间，单位：秒 (s)
+
+# 4. 机械臂插槽与工作空间安全软限位（Stage 4 & 真机保命红线！）
+arm:
+  mode: "sim"                      # "sim"(模拟臂 V1.0) 或 "real"(实验室六轴真机 V1.5)
+  speed_ratio: 0.30                # 速度比例（0.1~1.0），真机首测铁律 <= 0.30！
+  workspace_bounds_m:              # 机械臂安全活动盒子，单位：米 (m)，超界直接拦截！
+    x_min_m: 0.10
+    x_max_m: 0.45
+    y_min_m: -0.25
+    y_max_m: 0.25
+    z_min_m: 0.02                  # 桌面最低安全高度 >= 2cm，死守底线防撞桌！
+    z_max_m: 0.35
+
+# 5. 现场证据存证路径（Stage 5 & 7 使用）
+logging:
+  output_dir: "outputs"
+  save_failure_evidence: true      # 出异常时是否自动保存“故障证据包”（截图+日志+配置快照）
