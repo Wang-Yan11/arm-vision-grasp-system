@@ -1,0 +1,21 @@
+# ROS 2 Jazzy 节点参数配置文件（由 grasp_system.launch.py 一键注入！）
+# 注意：在 VMware Ubuntu 24.04 运行时，只需把 project_root 改成你在虚拟机里的仓库绝对路径即可！
+
+camera_sim_node:
+  ros__parameters:
+    publish_hz: 15.0
+    frame_id: "camera_link"
+    project_root: ""          # 留空时自动向上查找项目根目录
+
+vision_detector_node:
+  ros__parameters:
+    target_class: "red_block"
+    conf_threshold: 0.35
+    iou_threshold: 0.65
+    project_root: ""          # 留空时自动向上查找项目根目录
+
+grasp_executor_node:
+  ros__parameters:
+    high_conf_thresh: 0.75
+    low_conf_thresh: 0.40
+    project_root: ""
