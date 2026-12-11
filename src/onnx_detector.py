@@ -1,9 +1,8 @@
-"""Stage 3 积木 1：独立可复用的 ONNX 桌面工件检测器。
+"""Stage 3 积木 1：轻量级、独立可复用的 ONNX 桌面工件检测器（纯 numpy + OpenCV + onnxruntime，零 PyTorch 依赖！）。
 
-作用（大白话）：
-把 Stage 2 导出并验证通过的 weights/best.onnx 封装成一个干净的“视觉识别零件”，
-以后 Stage 3 实时流、Stage 4 坐标标定、Stage 5 行为树、Stage 6 ROS 2 节点
-都可以直接一行 import 拿来用！
+架构亮点（大厂部署铁律）：
+- 推理部署模块绝不依赖庞大的训练库（torch / ultralytics / matplotlib）！
+- 因此在 VMware Ubuntu 24.04（ROS 2 Jazzy）或树莓派/工控机上，只需装极轻量的 onnxruntime 即可秒跑！
 """
 
 from __future__ import annotations
@@ -12,11 +11,103 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 import onnxruntime as ort
 
 from src.generate_desktop_dataset import CLASS_NAMES
-from src.train_and_export import decode_onnx_output, letterbox_preprocess
+
+
+def letterbox_preprocess(img_bgr: np.ndarray, input_size: int = 640) -> tuple[np.ndarray, float, int, int]:
+    """标准 Letterbox 预处理：BGR->RGB -> 等比例缩放+补灰边(114) -> NCHW float32 [0,1]。"""
+    h, w = img_bgr.shape[:2]
+    scale = min(input_size / w, input_size / h)
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    pad_x = (input_size - nw) // 2
+    pad_y = (input_size - nh) // 2
+
+    rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    resized = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    canvas = np.full((input_size, input_size, 3), 114, dtype=np.uint8)
+    canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = resized
+
+    tensor = canvas.transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+    return np.ascontiguousarray(tensor), scale, pad_x, pad_y
+
+
+def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thresh: float) -> list[int]:
+    """按置信度从高到低执行 NMS，剔除重叠框。"""
+    if len(boxes) == 0:
+        return []
+    order = scores.argsort()[::-1]
+    keep: list[int] = []
+    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+    areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+    while len(order) > 0:
+        cur = int(order[0])
+        keep.append(cur)
+        if len(order) == 1:
+            break
+        rest = order[1:]
+        xx1 = np.maximum(x1[cur], x1[rest])
+        yy1 = np.maximum(y1[cur], y1[rest])
+        xx2 = np.minimum(x2[cur], x2[rest])
+        yy2 = np.minimum(y2[cur], y2[rest])
+        inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+        iou = inter / np.maximum(areas[cur] + areas[rest] - inter, 1e-6)
+        order = rest[iou <= iou_thresh]
+    return keep
+
+
+def decode_onnx_output(
+    raw_out: np.ndarray,
+    conf_thresh: float,
+    iou_thresh: float,
+    scale: float,
+    pad_x: int,
+    pad_y: int,
+    orig_w: int,
+    orig_h: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """解码 ONNX 输出、执行按类别 NMS 去重，并还原回原图坐标 (x1, y1, x2, y2)。"""
+    arr = np.asarray(raw_out)
+    while arr.ndim > 2 and arr.shape[0] == 1:
+        arr = arr[0]
+
+    if arr.shape[-1] == 6:
+        mask = arr[:, 4] >= conf_thresh
+        kept = arr[mask]
+        if len(kept) == 0:
+            return np.empty((0, 4), np.float32), np.empty((0,), np.float32), np.empty((0,), np.int64)
+        boxes = kept[:, :4].copy()
+        scores = kept[:, 4].astype(np.float32)
+        cls_ids = kept[:, 5].astype(np.int64)
+    else:
+        if arr.shape[0] < arr.shape[1]:
+            arr = arr.T
+        cls_scores = arr[:, 4:]
+        cls_ids = cls_scores.argmax(axis=1)
+        scores = cls_scores[np.arange(len(arr)), cls_ids]
+        mask = scores >= conf_thresh
+        arr, scores, cls_ids = arr[mask], scores[mask], cls_ids[mask]
+        if len(arr) == 0:
+            return np.empty((0, 4), np.float32), np.empty((0,), np.float32), np.empty((0,), np.int64)
+        cx, cy, bw, bh = arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3]
+        boxes = np.stack([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2], axis=1)
+
+    final_keep: list[int] = []
+    for cid in np.unique(cls_ids):
+        idxs = np.flatnonzero(cls_ids == cid)
+        local_keep = _nms_xyxy(boxes[idxs], scores[idxs], iou_thresh)
+        final_keep.extend(idxs[local_keep].tolist())
+    final_keep.sort(key=lambda k: float(scores[k]), reverse=True)
+    boxes = boxes[final_keep]
+    scores = scores[final_keep]
+    cls_ids = cls_ids[final_keep]
+
+    boxes[:, [0, 2]] = np.clip((boxes[:, [0, 2]] - pad_x) / scale, 0, orig_w - 1)
+    boxes[:, [1, 3]] = np.clip((boxes[:, [1, 3]] - pad_y) / scale, 0, orig_h - 1)
+    return boxes.astype(np.float32), scores, cls_ids
 
 
 @dataclass(frozen=True)
@@ -27,7 +118,7 @@ class Detection:
     class_name: str
     conf: float
     box_xyxy: tuple[float, float, float, float]
-    center_uv: tuple[float, float]  # 目标框中心像素坐标 (u, v)，给 Stage 4 算机械臂坐标用！
+    center_uv: tuple[float, float]
 
 
 @dataclass(frozen=True)
@@ -61,7 +152,6 @@ class OnnxWorkpieceDetector:
         self.session = ort.InferenceSession(str(self.onnx_path), providers=["CPUExecutionProvider"])
         self.input_name = self.session.get_inputs()[0].name
 
-        # 预热 2 帧，消除冷启动毛刺
         dummy = np.zeros((1, 3, input_size, input_size), dtype=np.float32)
         for _ in range(2):
             self.session.run(None, {self.input_name: dummy})
@@ -70,16 +160,13 @@ class OnnxWorkpieceDetector:
         """输入 OpenCV BGR 图像，输出检测结果列表与 3 段耗时（毫秒）。"""
         h, w = frame_bgr.shape[:2]
 
-        # ① 预处理：BGR->RGB + Letterbox 补灰边 + 归一化
         t0 = time.perf_counter()
         tensor, scale, pad_x, pad_y = letterbox_preprocess(frame_bgr, self.input_size)
         t1 = time.perf_counter()
 
-        # ② ONNX 引擎前向推理
         raw_out = self.session.run(None, {self.input_name: tensor})[0]
         t2 = time.perf_counter()
 
-        # ③ 后处理：conf 过滤 + NMS 去重 + 还原原图坐标
         boxes, scores, cls_ids = decode_onnx_output(
             raw_out, self.conf_thresh, self.iou_thresh, scale, pad_x, pad_y, w, h
         )

@@ -16,15 +16,11 @@ from pathlib import Path
 from typing import Protocol
 
 import cv2
-import matplotlib.pyplot as plt
 import numpy as np
 
 from src.config_loader import load_and_validate_config
 from src.hand_eye_calibration import PlanarHandEyeCalibrator, build_default_sim_calibration
 from src.onnx_detector import OnnxWorkpieceDetector
-
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "Arial Unicode MS"]
-plt.rcParams["axes.unicode_minus"] = False
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -167,6 +163,10 @@ def run_stage4_visual_grasp_demo() -> None:
         print(f"✅ 模拟机械臂已完成全部 8 步抓放轨迹并安全归位！（全程通过工作空间软限位检验）")
 
     # 画出左右对比图：左图相机像素检测 + 右图机械臂底座物理坐标系与轨迹
+    import matplotlib.pyplot as plt
+
+    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "Arial Unicode MS"]
+    plt.rcParams["axes.unicode_minus"] = False
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.8, 5.6), dpi=180)
     fig.patch.set_facecolor("#F8FAFC")
 
