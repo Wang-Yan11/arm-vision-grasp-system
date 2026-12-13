@@ -1,6 +1,24 @@
 # 面向六轴桌面机械臂的视觉感知与容错抓取闭环系统（V2.0）
 
-> 端到端具身智能工程项目：融合 **真实桌面数据集微调 + ONNX Runtime 低延迟实时流 + 2D 旋转抓取角估计（OBB） + 6-DOF 正逆运动学与五次多项式插值 + 标准行为树自救引擎 + 中文/LLM 自然语言编排 + ROS 2 Jazzy Action + Gazebo Harmonic 3D 物理仿真**。
+> 端到端具身智能工程项目：融合 **真实桌面数据集微调 + ONNX Runtime 低延迟实时流 + 2D 旋转抓取角估计（OBB） + 6-DOF 正逆运动学与五次多项式插值 + 标准行为树自救与入框闭环校验 + 中文/LLM 多步放入与取出编排 + ROS 2 Jazzy Action + Gazebo Harmonic 3D 物理仿真**。
+>
+> 📑 **项目路演 PPT（9 页可编辑版，含完整面试演讲备注）**：[docs/Arm_Vision_Grasp_System_V2.0.1.pptx](docs/Arm_Vision_Grasp_System_V2.0.1.pptx)  
+> 🎬 **Gazebo 3D 实景抓取与自救录屏**：[docs/gazebo_live_grasp_demo.webm](docs/gazebo_live_grasp_demo.webm)
+
+---
+
+## 0. 核心可视化展示
+
+### V2.0 四层闭环系统架构
+![V2.0 系统架构](docs/v2_system_architecture.png)
+
+### Gazebo Harmonic 3D 实景抓取（真实书桌贴图 + 空调遥控器抓取 + ROS 2 实时终端）
+![Gazebo 3D 实景抓取](docs/gazebo_real_desk_live_grasp.jpg)
+
+### 真实桌面 113 张检测评估与 12 轮 Gazebo 物理基准
+| 真实桌面实拍检测报告（mAP@50 = 96.6%，ONNX 0.016 px） | 12 轮随机化 Gazebo 3D 物理基准（抓起 83.3%，自救放稳 75.0%） |
+| :---: | :---: |
+| ![真实桌面检测评估](docs/v2_real_desk_report.png) | ![Gazebo 12 轮物理基准](docs/v2_gazebo_physics_report.png) |
 
 ---
 
@@ -116,8 +134,8 @@ foreach ($t in @(
   'tests.test_benchmark_acceptance'
 )) { python -m $t; if ($LASTEXITCODE -ne 0) { break } }
 
-# 2. 体验中文多步指令编排与行为树执行
-python -m src.grasp_behavior_tree --command "先把红方块抓到左边，再把绿零件盒放到右边"
+# 2. 体验中文多步指令编排与行为树执行（支持多目标放入与「拿出来」回桌中央）
+python -m src.grasp_behavior_tree --command "先把遥控器放到左边，再把茶包放到右边，然后把茶包拿出来"
 
 # 3. 用笔记本摄像头实时体验真实桌面 4 类物体 ONNX + OBB 抓取角检测
 python tools/live_real_desk_demo.py --source 0
@@ -136,6 +154,8 @@ source ~/arm_build/install/setup.bash
 ros2 launch arm_vision_grasp_ros2 gazebo_grasp_sim.launch.py project_root:="$PROJ" scene_mode:=real_desk
 
 # 终端 2：任选操控方式或运行物理 Benchmark（--mode 需与终端 1 的 scene_mode 保持一致）
+#   打字示例（支持放入、取出与多步组合，且具备搬运防滑落 + 放完入框闭环校验）：
+#   "先把遥控器放到左边，再把茶包放到右边，然后把茶包拿出来"
 source /opt/ros/jazzy/setup.bash && source ~/arm_build/install/setup.bash
 ros2 run arm_vision_grasp_ros2 nl_command_node --ros-args -p project_root:="$PROJ"
 # 或键盘实时点动：ros2 run arm_vision_grasp_ros2 keyboard_arm_teleop_node

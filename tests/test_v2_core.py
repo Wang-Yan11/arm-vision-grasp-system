@@ -93,7 +93,9 @@ def test_chinese_task_planner_and_skill_registry() -> None:
         "pick_object_from_table",
         "place_object_to_sort_zone",
     ]
-    print("[PASS] 中文自然语言多步任务编排 + SKILL_REGISTRY 动态校验验证通过！")
+    out_steps = planner.plan("把左边的遥控器拿出来")
+    assert len(out_steps) == 1 and out_steps[0].target_class == "remote_control" and out_steps[0].sort_zone == "center"
+    print("[PASS] 中文自然语言多步任务编排（含放入与取出）+ SKILL_REGISTRY 动态校验验证通过！")
 
 
 def test_video_capture_camera_reads_real_mp4() -> None:

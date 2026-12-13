@@ -43,8 +43,22 @@ TRACKED_OBJECTS = (
     "remote_control",
 )
 GRIPPER_OPEN_M = 0.038
-GRIPPER_CLOSED_M = 0.011
+GRIPPER_CLOSED_M = 0.017
+# 按各工件真实短边宽度自适应夹爪闭合行程：每指仅压缩 ~1.5mm（避免 14mm 过压在 kp=1e5 下产生千牛级弹飞！）
+# 内侧指面间距 = 2 * (0.008 + q - 0.006) = 2 * (q + 0.002)
+OBJECT_GRIP_POS_M: dict[str, float] = {
+    "tea_pack": 0.0215,        # 短边 50mm -> 闭合内距 47mm（单侧柔压 1.5mm）
+    "earbud_case": 0.0195,     # 短边 46mm -> 闭合内距 43mm
+    "remote_control": 0.0195,  # 短边 46mm -> 闭合内距 43mm
+    "spray_bottle": 0.0165,    # 直径 40mm -> 闭合内距 37mm
+    "red_block": 0.0185,       # 边长 44mm -> 闭合内距 41mm
+    "blue_cylinder": 0.0185,   # 直径 44mm -> 闭合内距 41mm
+    "green_bolt_box": 0.0145,  # 短边 36mm -> 闭合内距 33mm
+    "yellow_cap": 0.0175,      # 直径 42mm -> 闭合内距 39mm
+}
 HOME_POSE = (0.20, 0.00, 0.24, 0.0)
+SORT_PAD_HALF_X_M = 0.095
+SORT_PAD_HALF_Y_M = 0.075
 
 
 class GraspActionServerNode(Node):
@@ -82,10 +96,12 @@ class GraspActionServerNode(Node):
         self._lock = threading.Lock()
         self._action_busy = False
         self._current_q = self.kin.inverse_kinematics(*HOME_POSE).joint_angles_rad
+        self._current_finger_w = GRIPPER_OPEN_M
         self._current_xyz = np.array(HOME_POSE[:3], dtype=np.float64)
         self._latest_detections: list[dict[str, Any]] = []
         self._latest_det_stamp: float = 0.0
         self._world_object_z: dict[str, float] = {}
+        self._world_object_pose: dict[str, tuple[float, float, float]] = {}
         self._zone_place_count: dict[str, int] = {"left": 0, "right": 0, "center": 0}
 
         self._cb_group = ReentrantCallbackGroup()
@@ -141,6 +157,10 @@ class GraspActionServerNode(Node):
             with self._lock:
                 self._current_q = q
                 self._current_xyz = t_ee[:3, 3].copy()
+                if "finger_left_joint" in name_map and "finger_right_joint" in name_map:
+                    self._current_finger_w = 0.5 * (
+                        float(name_map["finger_left_joint"]) + float(name_map["finger_right_joint"])
+                    )
 
     def _on_all_detections(self, msg: String) -> None:
         try:
@@ -153,7 +173,9 @@ class GraspActionServerNode(Node):
 
     def _on_object_pose(self, obj_name: str, msg: Pose) -> None:
         with self._lock:
-            self._world_object_z[obj_name] = float(msg.position.z)
+            px, py, pz = float(msg.position.x), float(msg.position.y), float(msg.position.z)
+            self._world_object_z[obj_name] = pz
+            self._world_object_pose[obj_name] = (px, py, pz)
 
     def _on_goal(self, goal_request: PickAndPlace.Goal) -> GoalResponse:
         self.get_logger().info(
@@ -180,10 +202,19 @@ class GraspActionServerNode(Node):
         for pub, val in zip(self.joint_pubs, q):
             pub.publish(Float64(data=float(val)))
 
-    def _set_gripper(self, width_m: float, settle_sec: float = 0.55) -> None:
-        clamped = max(0.0, min(0.042, float(width_m)))
-        self.finger_l_pub.publish(Float64(data=clamped))
-        self.finger_r_pub.publish(Float64(data=clamped))
+    def _set_gripper(self, width_m: float, settle_sec: float = 0.55, gentle_steps: int = 1) -> None:
+        target = max(0.0, min(0.042, float(width_m)))
+        if gentle_steps > 1:
+            with self._lock:
+                start_w = float(self._current_finger_w)
+            for k in range(1, gentle_steps + 1):
+                w = start_w + (target - start_w) * (k / float(gentle_steps))
+                self.finger_l_pub.publish(Float64(data=w))
+                self.finger_r_pub.publish(Float64(data=w))
+                time.sleep(0.10)
+        else:
+            self.finger_l_pub.publish(Float64(data=target))
+            self.finger_r_pub.publish(Float64(data=target))
         if settle_sec > 0:
             time.sleep(settle_sec)
 
@@ -195,6 +226,7 @@ class GraspActionServerNode(Node):
         yaw_rad: float = 0.0,
         duration_s: float = 1.2,
         goal_handle=None,
+        settle_timeout_s: float = 3.2,
     ) -> tuple[bool, str]:
         err_msg = self._check_workspace_bounds(x, y, z)
         if err_msg is not None:
@@ -216,16 +248,29 @@ class GraspActionServerNode(Node):
             self._publish_joints(q_step)
             time.sleep(dt)
 
-        # 闭环到位确认：等待物理关节真正收敛到目标角（避免虚拟机 RTF<100% 时还没到位就提前闭爪！）
-        settle_deadline = time.monotonic() + 1.6
+        # 闭环到位确认：同时监测末端 FK 距离与关节稳态，既防止低 RTF 提前松爪，又避免静摩擦稳态微差导致卡顿数秒！
+        target_xyz = np.array([x, y, z], dtype=np.float64)
+        settle_deadline = time.monotonic() + float(settle_timeout_s)
+        prev_q: np.ndarray | None = None
+        still_ticks = 0
         while time.monotonic() < settle_deadline:
             if goal_handle is not None and goal_handle.is_cancel_requested:
                 return False, "CANCELED"
             self._publish_joints(ik.joint_angles_rad)
             with self._lock:
-                err_max = float(np.max(np.abs(self._current_q - ik.joint_angles_rad)))
-            if err_max < 0.02:
+                cur_q = self._current_q.copy()
+                cur_xyz = self._current_xyz.copy()
+            err_max = float(np.max(np.abs(cur_q - ik.joint_angles_rad)))
+            pos_err_m = float(np.linalg.norm(cur_xyz - target_xyz))
+            if pos_err_m < 0.008 and err_max < 0.035:
                 break
+            if prev_q is not None and float(np.max(np.abs(cur_q - prev_q))) < 0.0025 and pos_err_m < 0.015:
+                still_ticks += 1
+                if still_ticks >= 3:
+                    break
+            else:
+                still_ticks = 0
+            prev_q = cur_q
             time.sleep(0.04)
         return True, "OK"
 
@@ -273,14 +318,18 @@ class GraspActionServerNode(Node):
             time.sleep(0.1)
         return None
 
-    def _read_object_height(self, target_class: str) -> float:
+    def _read_object_pose(self, target_class: str) -> tuple[float, float, float] | None:
         with self._lock:
-            if target_class in self._world_object_z:
-                return self._world_object_z[target_class]
-            for key, z_val in self._world_object_z.items():
+            if target_class in self._world_object_pose:
+                return self._world_object_pose[target_class]
+            for key, pose in self._world_object_pose.items():
                 if target_class in key:
-                    return z_val
-        return -1.0
+                    return pose
+        return None
+
+    def _read_object_height(self, target_class: str) -> float:
+        pose = self._read_object_pose(target_class)
+        return pose[2] if pose is not None else -1.0
 
     def _execute_pick_and_place(self, goal_handle) -> PickAndPlace.Result:
         """通过主工程标准行为树引擎 (Timeout -> Retry -> Sequence + Fallback) 执行 Gazebo 3D 抓取。"""
@@ -288,8 +337,8 @@ class GraspActionServerNode(Node):
         target_class = goal_handle.request.target_class or "red_block"
         sort_zone = goal_handle.request.sort_zone or "left"
         sort_x, sort_y, _ = self._sort_zones.get(sort_zone, self._sort_zones["left"])
-        # Gazebo 物理抓取按单次最多 ~20s 乘以重试次数计算任务总超时
-        task_timeout_s = max(float(self._cfg["decision"]["task_timeout_sec"]) * self.max_retries, 45.0)
+        # Gazebo 物理抓取在录屏/低 RTF 下单次耗时约 15~25s，留足宽裕超时防止误杀
+        task_timeout_s = max(float(self._cfg["decision"]["task_timeout_sec"]) * self.max_retries, 75.0)
 
         bb = Blackboard(
             {
@@ -346,6 +395,7 @@ class GraspActionServerNode(Node):
             det = b.get("det")
             tx, ty, _ = det["pose_m"]
             yaw_rad = float(det.get("yaw_rad", 0.0))
+            b.set("grasp_yaw_rad", yaw_rad)
             conf = float(det["conf"])
 
             self._publish_feedback(
@@ -368,7 +418,8 @@ class GraspActionServerNode(Node):
                 b.set("message", msg)
                 b.set("abort_retry", True)
                 return Status.FAILURE
-            self._set_gripper(GRIPPER_CLOSED_M, settle_sec=0.65)
+            grip_pos = OBJECT_GRIP_POS_M.get(target_class, GRIPPER_CLOSED_M)
+            self._set_gripper(grip_pos, settle_sec=0.65, gentle_steps=1)
 
             self._publish_feedback(goal_handle, "LIFTING", 72.0, "垂直抬升并检验物理夹持高度")
             ok, msg = self._move_smooth_to(tx, ty, self.approach_z_m, yaw_rad, duration_s=1.1, goal_handle=goal_handle)
@@ -398,24 +449,74 @@ class GraspActionServerNode(Node):
 
         def _act_place_and_home(b: Any) -> Any:
             slot_idx = self._zone_place_count.get(sort_zone, 0) % 3
-            dx_slot = (0.0, -0.055, 0.055)[slot_idx]
-            px_drop = max(0.14, min(0.36, sort_x + dx_slot))
-            place_z_m = max(0.024, self.grasp_z_m + 0.004)
-            self._publish_feedback(goal_handle, "PLACING", 86.0, f"运送至 {sort_zone} 分拣区 ({px_drop:.2f}, {sort_y:+.2f}) 轻放")
-            self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=1.3, goal_handle=goal_handle)
-            self._move_smooth_to(px_drop, sort_y, place_z_m, 0.0, duration_s=1.1, goal_handle=goal_handle)
-            self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.45)
-            self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=0.8, goal_handle=goal_handle)
+            dx_slot = (0.0, -0.032, 0.032)[slot_idx]
+            px_drop = max(0.16, min(0.30, sort_x + dx_slot))
+            # 与抓取同一贴桌平面高度 (0.023m) 轻放，确保底面距桌面仅 1~2mm，彻底消除半空跌落！
+            place_z_m = max(0.022, self.grasp_z_m + 0.001)
+            # 保持抓取时的自然朝向平顺搬运（避免半空猛转手腕 108° 把长条遥控器甩脱！）
+            place_yaw = float(b.get("grasp_yaw_rad", 0.0))
+            self._publish_feedback(
+                goal_handle,
+                "PLACING",
+                86.0,
+                f"平顺运送至 {sort_zone} 分拣框中心 ({px_drop:.2f}, {sort_y:+.2f})，缓降至 Z={place_z_m:.3f}m 轻放",
+            )
+            # 搬运前先校验是否在途中滑落；放置抬起后再做「入框闭环检测」，没进框自动触发行为树补抓调整！
+            mid_z = self._read_object_height(target_class)
+            if mid_z >= 0.0 and mid_z < 0.075:
+                self._publish_feedback(
+                    goal_handle,
+                    "RECOVERING",
+                    80.0,
+                    f"搬运前检测到 {target_class} 已滑落（z={mid_z:.3f}m），触发行为树重新定位补抓！",
+                )
+                return Status.FAILURE
+
+            # 放慢水平搬运速度 (2.0s) 大幅降低横向离心加速度，防止工件中途滑出双指
+            self._move_smooth_to(px_drop, sort_y, self.approach_z_m, place_yaw, duration_s=2.0, goal_handle=goal_handle)
+            transit_z = self._read_object_height(target_class)
+            if transit_z >= 0.0 and transit_z < 0.075:
+                self._publish_feedback(
+                    goal_handle,
+                    "RECOVERING",
+                    84.0,
+                    f"搬运途中检测到 {target_class} 滑落（z={transit_z:.3f}m），停止空放并触发重拍补抓！",
+                )
+                self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.2)
+                return Status.FAILURE
+
+            self._move_smooth_to(px_drop, sort_y, place_z_m, place_yaw, duration_s=1.4, goal_handle=goal_handle)
+            time.sleep(0.15)  # 停稳后快速干净张爪并垂直抬起
+            self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.35, gentle_steps=2)
+            self._move_smooth_to(px_drop, sort_y, self.approach_z_m, place_yaw, duration_s=0.9, goal_handle=goal_handle)
+
+            # 放置后闭环入框校验（你提出的“检查框里物体，没放好自动重新调整”机制！）
+            time.sleep(0.25)
+            final_pose = self._read_object_pose(target_class)
+            if final_pose is not None:
+                fx, fy, fz = final_pose
+                in_x = abs(fx - sort_x) <= SORT_PAD_HALF_X_M
+                in_y = abs(fy - sort_y) <= SORT_PAD_HALF_Y_M
+                on_table = fz < 0.065
+                if not (in_x and in_y and on_table):
+                    self._publish_feedback(
+                        goal_handle,
+                        "RECOVERING",
+                        90.0,
+                        f"放置入框校验未通过：{target_class} 实测落点 ({fx:.3f}, {fy:+.3f}) 偏离 {sort_zone} 框 ({sort_x:.2f}, {sort_y:+.2f})，触发行为树自动重抓入框！",
+                    )
+                    return Status.FAILURE
+
             self._zone_place_count[sort_zone] = self._zone_place_count.get(sort_zone, 0) + 1
 
-            self._publish_feedback(goal_handle, "HOMING", 96.0, "放置完成，返回安全 Home 位姿")
+            self._publish_feedback(goal_handle, "HOMING", 96.0, "放置入框校验通过，返回安全 Home 位姿")
             self._move_smooth_to(*HOME_POSE, duration_s=1.0, goal_handle=goal_handle)
 
             attempt = int(b.get("attempt", 1))
             b.set("final_status", "SUCCESS_WITH_RECOVERY" if attempt > 1 else "SUCCESS")
             b.set(
                 "message",
-                f"Gazebo 3D 抓取分拣完成！目标={target_class} -> {sort_zone} | "
+                f"Gazebo 3D 抓取分拣完成并入框校验通过！目标={target_class} -> {sort_zone} | "
                 f"实测抬升高度={float(b.get('lifted_height_m', 0.0)):.3f}m | 尝试 {attempt} 次",
             )
             return Status.SUCCESS

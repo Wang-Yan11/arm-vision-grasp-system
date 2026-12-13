@@ -36,10 +36,10 @@ SIM_WORKPIECE_SPECS: list[WorkpieceSpec] = [
 ]
 
 REAL_DESK_SPECS: list[WorkpieceSpec] = [
-    WorkpieceSpec("tea_pack", "box", (0.056, 0.048, 0.032), 0.055, (0.62, 0.34, 0.24, 1.0), "tea_pack_top.png"),
-    WorkpieceSpec("earbud_case", "box", (0.054, 0.046, 0.032), 0.060, (0.76, 0.80, 0.84, 1.0), "earbud_case_top.png"),
+    WorkpieceSpec("tea_pack", "box", (0.058, 0.050, 0.024), 0.055, (0.62, 0.34, 0.24, 1.0), "tea_pack_top.png"),
+    WorkpieceSpec("earbud_case", "box", (0.054, 0.046, 0.026), 0.060, (0.76, 0.80, 0.84, 1.0), "earbud_case_top.png"),
     WorkpieceSpec("spray_bottle", "bottle", (0.020, 0.064), 0.055, (0.92, 0.94, 0.96, 0.58), "spray_bottle_top.png"),
-    WorkpieceSpec("remote_control", "box", (0.044, 0.108, 0.030), 0.085, (0.94, 0.94, 0.95, 1.0), "remote_control_top.png"),
+    WorkpieceSpec("remote_control", "box", (0.046, 0.108, 0.024), 0.080, (0.94, 0.94, 0.95, 1.0), "remote_control_top.png"),
 ]
 
 # 保持向后兼容（供单元测试直接引用）
@@ -76,22 +76,14 @@ def build_workpiece_sdf(spec: WorkpieceSpec) -> str:
         izz = m * (lx * lx + ly * ly) / 12.0
         coll_xml = f"<box><size>{lx:.4f} {ly:.4f} {lz:.4f}</size></box>"
         if tex_uri:
-            # 主体纯色 + 顶面超薄高清照片贴片，俯拍视角完全还原真实物体表面！
+            # 全部 6 个面统一贴合真实照片 PBR 纹理（避免翻面/侧倒后露出空白纯色面导致 YOLO 认不出，支持放入后再取出！）
             visuals_xml = f"""
       <visual name="body_visual">
         <geometry><box><size>{lx:.4f} {ly:.4f} {lz:.4f}</size></box></geometry>
         <material>
-          <ambient>{r:.2f} {g:.2f} {b:.2f} 1</ambient>
-          <diffuse>{r:.2f} {g:.2f} {b:.2f} 1</diffuse>
-          <specular>0.12 0.12 0.12 1</specular>
-        </material>
-      </visual>
-      <visual name="top_photo_visual">
-        <pose>0 0 {lz / 2.0 + 0.0004:.5f} 0 0 0</pose>
-        <geometry><box><size>{lx * 0.99:.4f} {ly * 0.99:.4f} 0.0008</size></box></geometry>
-        <material>
           <ambient>1 1 1 1</ambient>
           <diffuse>1 1 1 1</diffuse>
+          <specular>0.08 0.08 0.08 1</specular>
           <pbr>
             <metal>
               <albedo_map>{tex_uri}</albedo_map>

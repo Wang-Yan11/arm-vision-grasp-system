@@ -19,7 +19,8 @@ runs/
 *.avi
 *.exe
 
-# 系统/编辑器临时文件
+# 系统/编辑器临时文件与 PPT 生成中间工作区
 .DS_Store
 Thumbs.db
 .vscode/
+presentation/

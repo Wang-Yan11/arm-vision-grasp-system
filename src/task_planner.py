@@ -22,7 +22,7 @@ from src.atomic_skills import SKILL_REGISTRY
 SORT_ZONES_M: dict[str, tuple[float, float, float]] = {
     "left": (0.22, -0.18, 0.05),
     "right": (0.22, 0.18, 0.05),
-    "center": (0.16, 0.00, 0.05),
+    "center": (0.27, 0.00, 0.05),
 }
 
 CLASS_ALIASES: dict[str, list[str]] = {
@@ -41,8 +41,10 @@ CLASS_ALIASES: dict[str, list[str]] = {
 ZONE_ALIASES: dict[str, list[str]] = {
     "left": ["左", "左边", "左侧", "left"],
     "right": ["右", "右边", "右侧", "right"],
-    "center": ["中", "中间", "中央", "center"],
+    "center": ["中", "中间", "中央", "拿出来", "取出来", "拿回", "放回", "桌面", "还原", "出来", "center"],
 }
+
+TAKE_OUT_KEYWORDS: tuple[str, ...] = ("拿出来", "取出来", "拿回", "放回", "还原", "出来")
 
 
 @dataclass(frozen=True)
@@ -132,10 +134,14 @@ def _parse_chinese_locally(instruction: str) -> list[GraspTaskStep]:
         matched_in_clause.sort(key=lambda item: item[0])
 
         found_zone = "left"
-        for z_name, aliases in ZONE_ALIASES.items():
-            if any(a in lower for a in aliases):
-                found_zone = z_name
-                break
+        # 优先识别“拿出来 / 取出来 / 放回桌面”等取出语义，避免“把左边的遥控器拿出来”误判为放到左边！
+        if any(kw in lower for kw in TAKE_OUT_KEYWORDS):
+            found_zone = "center"
+        else:
+            for z_name, aliases in ZONE_ALIASES.items():
+                if any(a in lower for a in aliases):
+                    found_zone = z_name
+                    break
 
         for _, found_cls in matched_in_clause:
             steps.append(

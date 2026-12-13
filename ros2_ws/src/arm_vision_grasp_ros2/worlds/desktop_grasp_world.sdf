@@ -89,32 +89,58 @@
       </link>
     </model>
 
-    <!-- 左侧绿色分拣区标识垫（仅视觉提示，无碰撞凸起） -->
+    <!-- 左侧绿色分拣区镂空边框（18x14cm 四边细框线，中间露出真实原木桌面，彻底消除 YOLO 背景域偏移，支持放进再取出！） -->
     <model name="sort_zone_left_pad">
       <static>true</static>
       <pose>0.22 -0.18 0.0006 0 0 0</pose>
       <link name="pad">
-        <visual name="visual">
-          <geometry><box><size>0.12 0.12 0.001</size></box></geometry>
-          <material>
-            <ambient>0.16 0.72 0.36 0.65</ambient>
-            <diffuse>0.16 0.72 0.36 0.65</diffuse>
-          </material>
+        <visual name="border_front">
+          <pose>0.086 0 0 0 0 0</pose>
+          <geometry><box><size>0.008 0.14 0.001</size></box></geometry>
+          <material><ambient>0.12 0.78 0.36 0.92</ambient><diffuse>0.12 0.78 0.36 0.92</diffuse></material>
+        </visual>
+        <visual name="border_back">
+          <pose>-0.086 0 0 0 0 0</pose>
+          <geometry><box><size>0.008 0.14 0.001</size></box></geometry>
+          <material><ambient>0.12 0.78 0.36 0.92</ambient><diffuse>0.12 0.78 0.36 0.92</diffuse></material>
+        </visual>
+        <visual name="border_left">
+          <pose>0 -0.066 0 0 0 0</pose>
+          <geometry><box><size>0.18 0.008 0.001</size></box></geometry>
+          <material><ambient>0.12 0.78 0.36 0.92</ambient><diffuse>0.12 0.78 0.36 0.92</diffuse></material>
+        </visual>
+        <visual name="border_right">
+          <pose>0 0.066 0 0 0 0</pose>
+          <geometry><box><size>0.18 0.008 0.001</size></box></geometry>
+          <material><ambient>0.12 0.78 0.36 0.92</ambient><diffuse>0.12 0.78 0.36 0.92</diffuse></material>
         </visual>
       </link>
     </model>
 
-    <!-- 右侧蓝色分拣区标识垫 -->
+    <!-- 右侧蓝色分拣区镂空边框（18x14cm 四边细框线，中间露出原木纹理） -->
     <model name="sort_zone_right_pad">
       <static>true</static>
       <pose>0.22 0.18 0.0006 0 0 0</pose>
       <link name="pad">
-        <visual name="visual">
-          <geometry><box><size>0.12 0.12 0.001</size></box></geometry>
-          <material>
-            <ambient>0.18 0.48 0.88 0.65</ambient>
-            <diffuse>0.18 0.48 0.88 0.65</diffuse>
-          </material>
+        <visual name="border_front">
+          <pose>0.086 0 0 0 0 0</pose>
+          <geometry><box><size>0.008 0.14 0.001</size></box></geometry>
+          <material><ambient>0.16 0.50 0.94 0.92</ambient><diffuse>0.16 0.50 0.94 0.92</diffuse></material>
+        </visual>
+        <visual name="border_back">
+          <pose>-0.086 0 0 0 0 0</pose>
+          <geometry><box><size>0.008 0.14 0.001</size></box></geometry>
+          <material><ambient>0.16 0.50 0.94 0.92</ambient><diffuse>0.16 0.50 0.94 0.92</diffuse></material>
+        </visual>
+        <visual name="border_left">
+          <pose>0 -0.066 0 0 0 0</pose>
+          <geometry><box><size>0.18 0.008 0.001</size></box></geometry>
+          <material><ambient>0.16 0.50 0.94 0.92</ambient><diffuse>0.16 0.50 0.94 0.92</diffuse></material>
+        </visual>
+        <visual name="border_right">
+          <pose>0 0.066 0 0 0 0</pose>
+          <geometry><box><size>0.18 0.008 0.001</size></box></geometry>
+          <material><ambient>0.16 0.50 0.94 0.92</ambient><diffuse>0.16 0.50 0.94 0.92</diffuse></material>
         </visual>
       </link>
     </model>
