@@ -25,10 +25,29 @@
   gz_type_name: gz.msgs.CameraInfo
   direction: GZ_TO_ROS
 
-- ros_topic_name: /world/desktop_grasp_world/dynamic_pose/info
-  gz_topic_name: /world/desktop_grasp_world/dynamic_pose/info
-  ros_type_name: tf2_msgs/msg/TFMessage
-  gz_type_name: gz.msgs.Pose_V
+# 4 类 3D 工件的真实物理世界位姿（用于实时验证抓起高度 z 与分拣落点精度）
+- ros_topic_name: /model/red_block/pose
+  gz_topic_name: /model/red_block/pose
+  ros_type_name: geometry_msgs/msg/Pose
+  gz_type_name: gz.msgs.Pose
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /model/blue_cylinder/pose
+  gz_topic_name: /model/blue_cylinder/pose
+  ros_type_name: geometry_msgs/msg/Pose
+  gz_type_name: gz.msgs.Pose
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /model/green_bolt_box/pose
+  gz_topic_name: /model/green_bolt_box/pose
+  ros_type_name: geometry_msgs/msg/Pose
+  gz_type_name: gz.msgs.Pose
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /model/yellow_cap/pose
+  gz_topic_name: /model/yellow_cap/pose
+  ros_type_name: geometry_msgs/msg/Pose
+  gz_type_name: gz.msgs.Pose
   direction: GZ_TO_ROS
 
 # 6 轴旋转关节目标位置指令（单位：rad）

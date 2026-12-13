@@ -215,8 +215,8 @@
     <child link="finger_left_link"/>
     <origin xyz="0 0.008 0.095" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
-    <limit lower="0.0" upper="0.042" effort="25.0" velocity="0.3"/>
-    <dynamics damping="1.0" friction="0.2"/>
+    <limit lower="0.0" upper="0.042" effort="18.0" velocity="0.25"/>
+    <dynamics damping="0.5" friction="0.05"/>
   </joint>
   <link name="finger_left_link">
     <visual>
@@ -237,8 +237,8 @@
     <child link="finger_right_link"/>
     <origin xyz="0 -0.008 0.095" rpy="0 0 0"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="0.0" upper="0.042" effort="25.0" velocity="0.3"/>
-    <dynamics damping="1.0" friction="0.2"/>
+    <limit lower="0.0" upper="0.042" effort="18.0" velocity="0.25"/>
+    <dynamics damping="0.5" friction="0.05"/>
   </joint>
   <link name="finger_right_link">
     <visual>
@@ -299,9 +299,9 @@
       <pose>0 0 0 0 0 0</pose>
       <topic>/camera/color/image_raw</topic>
       <gz_frame_id>camera_link</gz_frame_id>
-      <update_rate>15</update_rate>
+      <update_rate>6</update_rate>
       <always_on>true</always_on>
-      <visualize>true</visualize>
+      <visualize>false</visualize>
       <camera>
         <camera_info_topic>/camera/camera_info</camera_info_topic>
         <horizontal_fov>1.04719755</horizontal_fov>
@@ -318,16 +318,16 @@
     </sensor>
   </gazebo>
 
-  <!-- 6 个旋转关节 + 2 个夹爪平移关节的 Gazebo Harmonic 原生位置控制器（初始姿态即安全 Home） -->
-  <xacro:macro name="gz_pos_controller" params="jname topic_name p d i_g cmd_lim init_pos">
+  <!-- 6 个旋转关节 + 2 个夹爪平移关节：采用隐式速度约束模式 (use_velocity_commands=true)，
+       彻底消除小惯量腕部关节在 2ms 步长下的离散 PID 高频抖振与重力下垂，实现毫米级稳态跟踪！ -->
+  <xacro:macro name="gz_pos_controller" params="jname topic_name p cmd_lim init_pos">
     <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
       <joint_name>${jname}</joint_name>
       <topic>${topic_name}</topic>
+      <use_velocity_commands>true</use_velocity_commands>
       <p_gain>${p}</p_gain>
-      <i_gain>${i_g}</i_gain>
-      <d_gain>${d}</d_gain>
-      <i_max>8.0</i_max>
-      <i_min>-8.0</i_min>
+      <i_gain>0.0</i_gain>
+      <d_gain>0.0</d_gain>
       <cmd_max>${cmd_lim}</cmd_max>
       <cmd_min>${-cmd_lim}</cmd_min>
       <initial_position>${init_pos}</initial_position>
@@ -335,14 +335,14 @@
   </xacro:macro>
 
   <gazebo>
-    <xacro:gz_pos_controller jname="joint_1" topic_name="/arm/joint_1/cmd_pos" p="90.0" d="14.0" i_g="1.5" cmd_lim="60.0" init_pos="0.0"/>
-    <xacro:gz_pos_controller jname="joint_2" topic_name="/arm/joint_2/cmd_pos" p="110.0" d="16.0" i_g="2.0" cmd_lim="60.0" init_pos="-0.2795"/>
-    <xacro:gz_pos_controller jname="joint_3" topic_name="/arm/joint_3/cmd_pos" p="95.0" d="14.0" i_g="1.5" cmd_lim="50.0" init_pos="2.2578"/>
-    <xacro:gz_pos_controller jname="joint_4" topic_name="/arm/joint_4/cmd_pos" p="45.0" d="6.5"  i_g="0.8" cmd_lim="30.0" init_pos="1.1634"/>
-    <xacro:gz_pos_controller jname="joint_5" topic_name="/arm/joint_5/cmd_pos" p="35.0" d="4.5"  i_g="0.5" cmd_lim="25.0" init_pos="0.0"/>
-    <xacro:gz_pos_controller jname="joint_6" topic_name="/arm/joint_6/cmd_pos" p="30.0" d="4.0"  i_g="0.4" cmd_lim="20.0" init_pos="0.0"/>
-    <xacro:gz_pos_controller jname="finger_left_joint"  topic_name="/arm/finger_left/cmd_pos"  p="180.0" d="14.0" i_g="2.0" cmd_lim="22.0" init_pos="0.036"/>
-    <xacro:gz_pos_controller jname="finger_right_joint" topic_name="/arm/finger_right/cmd_pos" p="180.0" d="14.0" i_g="2.0" cmd_lim="22.0" init_pos="0.036"/>
+    <xacro:gz_pos_controller jname="joint_1" topic_name="/arm/joint_1/cmd_pos" p="6.0" cmd_lim="2.5" init_pos="0.0"/>
+    <xacro:gz_pos_controller jname="joint_2" topic_name="/arm/joint_2/cmd_pos" p="6.0" cmd_lim="2.2" init_pos="-0.2795"/>
+    <xacro:gz_pos_controller jname="joint_3" topic_name="/arm/joint_3/cmd_pos" p="6.0" cmd_lim="2.5" init_pos="2.2578"/>
+    <xacro:gz_pos_controller jname="joint_4" topic_name="/arm/joint_4/cmd_pos" p="6.0" cmd_lim="2.5" init_pos="1.1634"/>
+    <xacro:gz_pos_controller jname="joint_5" topic_name="/arm/joint_5/cmd_pos" p="6.0" cmd_lim="3.0" init_pos="0.0"/>
+    <xacro:gz_pos_controller jname="joint_6" topic_name="/arm/joint_6/cmd_pos" p="6.0" cmd_lim="3.0" init_pos="0.0"/>
+    <xacro:gz_pos_controller jname="finger_left_joint"  topic_name="/arm/finger_left/cmd_pos"  p="10.0" cmd_lim="0.16" init_pos="0.036"/>
+    <xacro:gz_pos_controller jname="finger_right_joint" topic_name="/arm/finger_right/cmd_pos" p="10.0" cmd_lim="0.16" init_pos="0.036"/>
 
     <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
       <topic>/joint_states</topic>

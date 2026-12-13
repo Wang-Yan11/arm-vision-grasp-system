@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <sdf version="1.9">
   <world name="desktop_grasp_world">
-    <physics name="1ms" type="ignored">
-      <max_step_size>0.001</max_step_size>
+    <physics name="2ms" type="ignored">
+      <max_step_size>0.002</max_step_size>
       <real_time_factor>1.0</real_time_factor>
     </physics>
 
@@ -15,16 +15,16 @@
 
     <gravity>0 0 -9.81</gravity>
 
-    <!-- 柔和实验室顶灯（避免强烈死黑阴影干扰视觉检测） -->
+    <!-- 柔和实验室顶灯（关闭实时动态阴影以大幅提升虚拟机 Ogre2 渲染帧率） -->
     <scene>
-      <ambient>0.62 0.62 0.62 1.0</ambient>
+      <ambient>0.68 0.68 0.68 1.0</ambient>
       <background>0.92 0.94 0.96 1.0</background>
-      <shadows>true</shadows>
+      <shadows>false</shadows>
     </scene>
 
     <light name="studio_key_light" type="directional">
       <pose>0.3 0.2 2.2 0 0 0</pose>
-      <cast_shadows>true</cast_shadows>
+      <cast_shadows>false</cast_shadows>
       <intensity>1.1</intensity>
       <diffuse>0.95 0.95 0.92 1</diffuse>
       <specular>0.2 0.2 0.2 1</specular>

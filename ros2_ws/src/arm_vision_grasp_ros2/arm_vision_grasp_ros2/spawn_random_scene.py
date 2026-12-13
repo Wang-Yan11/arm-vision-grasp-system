@@ -82,6 +82,13 @@ def build_workpiece_sdf(spec: WorkpieceSpec) -> str:
         </material>
       </visual>
     </link>
+    <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+      <publish_link_pose>false</publish_link_pose>
+      <publish_model_pose>true</publish_model_pose>
+      <publish_nested_model_pose>false</publish_nested_model_pose>
+      <use_pose_vector_msg>false</use_pose_vector_msg>
+      <update_frequency>10</update_frequency>
+    </plugin>
   </model>
 </sdf>"""
 

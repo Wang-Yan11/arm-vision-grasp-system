@@ -1,100 +1,141 @@
-# 基于 YOLO+ONNX 与 ROS 2 (Jazzy) 的桌面视觉感知与六轴机械臂抓取闭环系统
+# 面向六轴桌面机械臂的视觉感知与容错抓取闭环系统（V2.0）
 
-![ROS 2 系统架构与双层解耦设计](docs/ros2_architecture.png)
-
-> **核心设计**：采用**“轻量纯 Python 算法引擎 + 统一机械臂插槽（`SimArm`/`RealArm`）+ ROS 2 Jazzy 接入层”**解耦架构。  
-> 完整贯通 **数据集构建 → RTX 5060 微调 YOLO → ONNX 导出与精度对齐 → `Latest` 实时流低延迟压测 → 9 点手眼标定与防撞软限位 → 行为树/LLM 原子技能与混沌故障自救 → ROS 2 Jazzy 多节点联调 → 40 轮 Benchmark 与双段演示视频交付**。
+> 端到端具身智能工程项目：融合 **真实桌面数据集微调 + ONNX Runtime 低延迟实时流 + 2D 旋转抓取角估计（OBB） + 6-DOF 正逆运动学与五次多项式插值 + 标准行为树自救引擎 + 中文/LLM 自然语言编排 + ROS 2 Jazzy Action + Gazebo Harmonic 3D 物理仿真**。
 
 ---
 
-## 一、实测核心指标汇总（本机 RTX 5060 + 纯 CPU ONNX 实测）
+## 1. 系统整体架构与双域验证设计
 
-| 模块 | 关键评测项 | 实测指标 | 工程意义 |
-| :--- | :--- | :--- | :--- |
-| **模型精度与对齐** | YOLO 微调 + PyTorch vs ONNX 框对齐 | `mAP@50 = 100.0%`；133 框平均误差 **`0.139 px`** | 满足 `REQ-02 (< 2.0 px)`，转换无损 |
-| **边缘/虚拟机加速** | 纯 CPU 下 PyTorch vs ONNX Runtime | P50 **`38.0 ms → 28.2 ms`**（热跑推理 `15.6 ms`） | 无独显 VMware 也能稳过 `30 FPS` 红线 |
-| **实时流防卡顿** | `30 FPS` 过载下 `FIFO` vs `Latest` 帧龄 P95 | **`1387.6 ms → 84.1 ms`**（**降幅 16.5×**） | 彻底消除画面积压导致的“抓空气”延迟 |
-| **手眼标定与安全** | 9 点平面单应标定 & 工作空间软限位 | 平均误差 **`0.732 mm`**；超界/撞桌 **100% 急停** | 满足 `REQ-04 (< 5.0 mm)`，真机零撞桌风险 |
-| **容错与自救压测** | 40 轮综合混沌 Benchmark | 单次 `60.0%` → 加自救 **`80.0%` (+20%)**；安全处置 **`90.0%`** | 抓空碰歪自动重拍补抓；连败自动留存证据包 |
+本项目采用**「真实世界感知域 + Gazebo Harmonic 3D 物理仿真域」**双闭环验证架构，且核心执行层通过 `ArmInterface` 抽象协议解耦，后续接入实验室六轴真机（CAN/FOC）只需实现同一接口与真机 9 点标定文件：
+
+```text
+[中文指令 / 键盘遥操作] -> TaskCommandPlanner (LLM API / 本地解析 + SKILL_REGISTRY 校验)
+                                   │
+                                   ▼
+                 ROS 2 Action (/grasp/pick_and_place, 支持进度 Feedback 与 Cancel)
+                                   │
+                                   ▼
+  ┌─ 感知闭环 ───────────────────────────────────────────────────────────────┐
+  │ 俯拍相机 (640x480 / 实拍 1280px) -> LatestFrameSlot 丢旧保新             │
+  │ -> ONNX Runtime (CPU ~30 ms, 对齐误差 0.016 px)                          │
+  │ -> OBB 最小外接旋转矩形估计 2D 抓取偏航角 yaw                             │
+  │ -> 9 点眼在手外单应性标定 (像素 u,v -> 机械臂底座 x,y,z,yaw)              │
+  └──────────────────────────────────────────────────────────────────────────┘
+                                   │
+                                   ▼
+  ┌─ 决策与物理执行闭环 ─────────────────────────────────────────────────────┐
+  │ 标准行为树 (TimeoutDecorator -> RetryDecorator -> Sequence + Fallback)   │
+  │ -> 置信度三段路由 (高自动 / 中复核 / 低重试)                              │
+  │ -> SafeArmWrapper 工作空间防撞软限位 (X/Y/Z 越界硬急停)                   │
+  │ -> Kinematics6DOF (解析初值 + DLS 雅可比 <0.5mm + 五次多项式平滑插值)    │
+  │ -> Gazebo Harmonic 3D 物理执行 (隐式速度约束控制 + /model/*/pose 高度复验)│
+  └──────────────────────────────────────────────────────────────────────────┘
+```
 
 ---
 
-## 二、标准工程目录结构
+## 2. V2.0 核心实测指标（全部 100% 源自仓库可复现 JSON 与实测日志）
+
+| 验证维度 | 实测核心结果 | 原始证据文件 |
+| :--- | :--- | :--- |
+| **真实手机实拍桌面数据集（4 类日常物体）** | 167 张原图去重清洗为 **113 张**（90 训 / 23 严格 6 秒场景分组验证，零泄露）；**Precision=92.9%，Recall=96.4%，mAP@50=96.6%，mAP@50-95=62.8%**（茶包/耳机盒/透明喷雾瓶 mAP@50 均 100%，遥控器 86.3%） | `outputs/v2_real_desk_eval_summary.json`<br>`outputs/v2_real_desk_report.png` |
+| **PyTorch vs ONNX 部署对齐与速度** | 实拍模型 [real_desk_best.onnx](weights/real_desk_best.onnx) 对齐平均误差 **`0.016 px`**（最大 `0.039 px`），纯 CPU P50 `30.4~36.2 ms`（~30 FPS）；合成模型对齐误差 `0.139 px` | `outputs/v2_real_desk_eval_summary.json`<br>`outputs/stage2_eval_summary.json` |
+| **多线程实时流抗过载（FIFO vs Latest）** | 30 FPS 过载压测下，`LatestFrameSlot` 将帧龄 P95 从 `806.9 ms`（持续雪崩）压至 **`78.6 ms`**（降幅 **10.3×**），主动丢弃旧帧保持稳态低延迟 | `outputs/stage3_queue_compare.json`<br>`outputs/stage3_queue_compare.png` |
+| **6-DOF 正逆运动学 & 9 点手眼标定** | 全工作空间 FK/IK 最大残差 **`0.0000 mm`**（红线 `< 0.5 mm`），五次多项式起止速度 `0.001 rad/s ≈ 0`；9 点标定平均误差 **`0.732 mm`**（红线 `< 5.0 mm`） | `tests/test_kinematics_6dof.py`<br>`configs/hand_eye_calib.yaml` |
+| **Gazebo Harmonic 3D 真实物理随机抓取（12 轮）** | 贴合实拍木纹桌面 + 4 类 3D 刚体随机位姿：**物理抓起离桌率 83.3%（10/12）**，首次放稳成功率 `66.7%` → **行为树物理滑落自救后总成功率 `75.0%`**（Ep 3 实测第 2 次自救成功，落点误差仅 `0.8 mm`！），成功轮次平均分拣误差 **`14.6 mm`** | `outputs/v2_gazebo_physics_benchmark.json`<br>`outputs/v2_gazebo_physics_report.png` |
+| **软件在环行为树压力测试（40 轮 SIL）** | 零置信度篡改（采用真实光学白雾失焦退化）：首次成功率 `60.0%` → 自救总成功率 **`80.0%` (+20.0%)**，零盲抓安全处置率 **`85.0%`** | `outputs/stage7_benchmark_summary.json`<br>`outputs/demo_two_acts_grasp.mp4` |
+| **ROS 2 Jazzy VMware 真机运行证据** | 完整 10 节点 TF2 坐标树 PDF、自定义 Action `/grasp/pick_and_place`、`/joint_states` 实测 `381.8 Hz`、`/vision/all_detections` 实测 `1.9 Hz`（6 核虚拟机与 Gazebo 并发） | `outputs/ros2_vmware_evidence/` |
+
+---
+
+## 3. 仓库目录结构
+
 ```text
 arm_vision_grasp_system/
-├── configs/                  # YAML 参数中心（版本号 + 单位 + 标定矩阵）
-│   ├── sim_v1.yaml           # V1.0 模拟臂配置（后续实验室真机只需新增 real_arm_v1_5.yaml）
-│   └── hand_eye_calib.yaml   # 9 点平面手眼标定 3x3 矩阵与重投影误差
-├── docs/                     # 交付文档包（需求规格 / 架构图 / 测试报告 / 简历面试包）
-│   ├── 01_requirements.md
-│   ├── 02_test_and_delivery_report.md
-│   ├── 03_resume_and_interview_kit.md
-│   └── ros2_architecture.png
-├── src/                      # 轻量级核心引擎（运行时零 PyTorch 重依赖！）
-│   ├── config_loader.py      # YAML 加载与 4 条开机安全安检
-│   ├── generate_desktop_dataset.py
-│   ├── train_and_export.py   # RTX 5060 微调 + ONNX 导出与三引擎测速
-│   ├── onnx_detector.py      # 独立 ONNX 检测器（Letterbox + 按类 NMS + 坐标还原）
-│   ├── realtime_stream.py    # 多线程 30 FPS 实时流 + LatestFrameSlot 对比压测
-│   ├── hand_eye_calibration.py
-│   ├── arm_interface.py      # ArmInterface 插槽 + SafeArmWrapper 软限位 + SimArm
-│   ├── atomic_skills.py      # 4 个 LLM 规范原子技能 + 置信度三段路由
-│   ├── grasp_behavior_tree.py# 行为树 + 4 步失败重规划 + 故障证据包存证
-│   └── benchmark_and_demo.py # 40 轮全自动 Benchmark + 两段戏演示视频录制
-├── ros2_ws/                  # ROS 2 Jazzy 标准功能包（ament_python）
-│   └── src/arm_vision_grasp_ros2/
-└── tests/                    # 7 套全链路自动化冒烟与回归测试
+├── configs/
+│   ├── sim_v1.yaml                     # 主基线配置（启动安检拦截非法高度/重试/阈值）
+│   ├── hand_eye_calib.yaml             # 9 点平面手眼标定矩阵（SIL/桌面测试）
+│   └── hand_eye_calib_gazebo.yaml      # Gazebo 俯拍相机专用 9 点标定矩阵
+├── src/
+│   ├── config_loader.py                # 配置加载与安全红线启动校验
+│   ├── onnx_detector.py                # 零 torch/ultralytics 依赖的轻量 ONNX/PyTorch 推理封装
+│   ├── grasp_pose_estimator.py         # 前景分割 + OBB 旋转外接矩形 2D 抓取偏航角 yaw 估计
+│   ├── realtime_stream.py              # 多线程实时流引擎（支持模拟流 / cv2.VideoCapture 摄像头/视频）
+│   ├── hand_eye_calibration.py         # 9 点单应性标定（正逆像素-底座换算）
+│   ├── kinematics_6dof.py              # 6-DOF FK/IK（解析+DLS 雅可比）与五次多项式轨迹插值
+│   ├── arm_interface.py                # ArmInterface 抽象协议 + SafeArmWrapper 软限位 + 6-DOF SimArm
+│   ├── behavior_tree.py                # 标准行为树引擎（Sequence/Fallback/Retry/Timeout + Blackboard）
+│   ├── atomic_skills.py                # 4 项标准化原子技能 + 置信度三段路由 + SKILL_REGISTRY
+│   ├── task_planner.py                 # 中文/LLM 多步任务编排器（动态校验 SKILL_REGISTRY）
+│   ├── grasp_behavior_tree.py          # 抓取任务行为树装配与命令行中文控制入口
+│   ├── train_and_export.py             # 仿真数据集微调与 ONNX 对齐导出
+│   ├── train_real_desk.py              # 真实实拍桌面集微调、ONNX 对齐与逐类误差分析
+│   └── benchmark_and_demo.py           # 40 轮 SIL 压测 + 逐帧真实推理/6-DOF FK 驱动双屏视频录制
+├── tools/
+│   ├── clean_real_dataset.py           # 实拍照片清洗、同秒连拍去重与 EXIF 1280px 标准化
+│   ├── quick_labeler.py                # 轻量 OpenCV 标框工具（支持右键删框与 6 秒分组防泄露划分）
+│   ├── auto_prelabel.py                # Human-in-the-Loop 30 张种子训初代模型自动预标剩余样本
+│   ├── apply_desk_texture.py           # 一键将手机空白书桌照转为 Gazebo 3D 工作台贴图
+│   ├── live_real_desk_demo.py          # 实拍模型实时摄像头/视频流检测与 OBB 抓取角演示
+│   ├── download_localsend.py           # LocalSend 局域网原图一键批量下载器
+│   └── plot_gazebo_benchmark.py        # Gazebo 3D 物理 Benchmark 三联图生成器
+├── ros2_ws/src/
+│   ├── arm_vision_grasp_interfaces/    # 自定义 ROS 2 Action 接口包 (PickAndPlace.action)
+│   └── arm_vision_grasp_ros2/          # ROS 2 Jazzy + Gazebo Harmonic 完整功能包
+│       ├── urdf/desktop_arm_6dof.urdf.xacro      # 与 Kinematics6DOF 1:1 对齐的 6-DOF + 双指 + 相机模型
+│       ├── worlds/desktop_grasp_world.sdf        # 贴合实拍木纹桌面的 3D 物理实验台
+│       ├── config/{gazebo_bridge.yaml, arm_grasp.rviz, ros2_params.yaml}
+│       ├── launch/{gazebo_grasp_sim.launch.py, grasp_system.launch.py}
+│       └── arm_vision_grasp_ros2/
+│           ├── vision_detector_node.py           # BestEffort QoS 订阅 + ONNX + OBB + 调试图发布
+│           ├── grasp_action_server_node.py       # MultiThreaded Action Server + 闭环到位 + 物理高度复验
+│           ├── keyboard_arm_teleop_node.py       # 终端免回车 6-DOF 键盘点动 + 一键自主抓取
+│           ├── nl_command_node.py                # 中文打字指挥台 -> ActionClient 实时进度反馈
+│           ├── spawn_random_scene.py             # 带 PosePublisher 的 3D 刚体随机场景生成器
+│           └── gazebo_physics_benchmark.py       # 多轮随机 Gazebo 3D 物理抓取自动化 Benchmark
+├── tests/                              # 10 个自动化单元测试与离线安检脚本
+├── docs/                               # 需求规格、V2.0 验收报告与简历面试话术包
+├── requirements.txt                    # 轻量推理部署依赖（无 torch/ultralytics）
+└── requirements-train.txt              # GPU 训练与评估附加依赖
 ```
 
 ---
 
-## 三、一键复现命令
+## 4. 快速复现指南
 
-### 1. Windows（RTX 5060 开发与全链路验证）
+### A. Windows 侧核心算法与全套 10 项自动化验收
 ```powershell
-# 激活环境后，在项目根目录依次运行：
-python -m src.generate_desktop_dataset      # 生成桌面 4 类工件数据集
-python -m src.train_and_export              # RTX 5060 微调 YOLO + 导出 ONNX 对齐压测
-python -m src.realtime_stream --compare     # 压测 FIFO vs Latest 队列并出图
-python -m src.arm_interface                 # 手眼标定 + 机械臂安全抓取轨迹演示
-python -m src.grasp_behavior_tree --demo-all# 四大场景混沌演练 + 故障证据包
-python -m src.benchmark_and_demo            # 40 轮自动 Benchmark + 两段戏演示视频 .mp4
+pip install -r requirements.txt
+# 训练/重跑模型时额外安装：pip install -r requirements-train.txt
 
-# 全仓库 7 套自动化回归测试：
-python -m tests.test_config_loader
-python -m tests.test_onnx_alignment
-python -m tests.test_realtime_stream
-python -m tests.test_calibration_and_arm
-python -m tests.test_behavior_tree
-python -m tests.test_ros2_package
-python -m tests.test_benchmark_acceptance
+# 1. 运行全部 10 项单元测试与离线安检
+foreach ($t in @(
+  'tests.test_config_loader','tests.test_onnx_alignment','tests.test_realtime_stream',
+  'tests.test_calibration_and_arm','tests.test_kinematics_6dof','tests.test_v2_core',
+  'tests.test_behavior_tree','tests.test_ros2_package','tests.test_gazebo_phase2_offline',
+  'tests.test_benchmark_acceptance'
+)) { python -m $t; if ($LASTEXITCODE -ne 0) { break } }
+
+# 2. 体验中文多步指令编排与行为树执行
+python -m src.grasp_behavior_tree --command "先把红方块抓到左边，再把绿零件盒放到右边"
+
+# 3. 用笔记本摄像头实时体验真实桌面 4 类物体 ONNX + OBB 抓取角检测
+python tools/live_real_desk_demo.py --source 0
 ```
 
-### 2. VMware Ubuntu 24.04（ROS 2 Jazzy 节点联调与 `rosbag2` 录包）
+### B. Ubuntu 24.04（ROS 2 Jazzy + Gazebo Harmonic）3D 物理仿真与操控
 ```bash
-sudo apt update && sudo apt install -y python3-opencv python3-yaml python3-pip
-pip install --break-system-packages onnxruntime
-
+# 终端 1：编译并一键启动 Gazebo 3D 六轴机械臂（含实拍原木桌面与随机 3D 工件）
+PROJ=/mnt/hgfs/gupao/arm_vision_grasp_system
+mkdir -p ~/arm_build && cd ~/arm_build
 source /opt/ros/jazzy/setup.bash
-cd ~/arm_vision_grasp_system/ros2_ws
-colcon build --symlink-install --packages-select arm_vision_grasp_ros2
-source install/setup.bash
-ros2 launch arm_vision_grasp_ros2 grasp_system.launch.py
+colcon build --base-paths "$PROJ/ros2_ws/src"
+source ~/arm_build/install/setup.bash
+ros2 launch arm_vision_grasp_ros2 gazebo_grasp_sim.launch.py project_root:="$PROJ"
 
-# 另一终端验证通信、触发抓取与录包：
-ros2 topic hz /vision/target_pose
-ros2 service call /grasp/execute_pick std_srvs/srv/Trigger "{}"
-ros2 run tf2_tools view_frames
-ros2 bag record /vision/target_pose /vision/detection_meta /grasp/status -o ~/grasp_bag
+# 终端 2：任选操控方式或运行物理 Benchmark
+source /opt/ros/jazzy/setup.bash && source ~/arm_build/install/setup.bash
+ros2 run arm_vision_grasp_ros2 nl_command_node --ros-args -p project_root:="$PROJ"
+# 或键盘实时点动：ros2 run arm_vision_grasp_ros2 keyboard_arm_teleop_node
+# 或 12 轮随机 3D 物理评测：ros2 run arm_vision_grasp_ros2 gazebo_physics_benchmark --episodes 12 --project-root "$PROJ"
 ```
-
----
-
-## 四、进度总览（V1.0 交付达成）
-- [x] **Stage 1**：需求基线、标准目录、Git 仓库与开机安全安检
-- [x] **Stage 2**：RTX 5060 微调 YOLO + ONNX 导出对齐与三引擎测速
-- [x] **Stage 3**：多线程实时视频流与 `Latest` 防卡顿压测（延迟降 16.5×）
-- [x] **Stage 4**：9 点手眼标定（`0.732 mm`）+ `ArmInterface` 插槽与防撞软限位
-- [x] **Stage 5**：行为树 + LLM 原子技能 + 三段路由 + 混沌故障自救与证据包
-- [x] **Stage 6**：ROS 2 Jazzy 功能包（Topic / Service / TF2 / QoS / Launch + YAML）
-- [x] **Stage 7**：40 轮自动 Benchmark 报表、两段戏 `.mp4` 演示视频、完整交付报告与简历面试包

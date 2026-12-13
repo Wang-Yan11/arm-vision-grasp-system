@@ -19,19 +19,20 @@ from typing import Any
 
 import numpy as np
 import rclpy
+from geometry_msgs.msg import Pose
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64, Float64MultiArray, String
-from tf2_msgs.msg import TFMessage
 
 from arm_vision_grasp_interfaces.action import PickAndPlace
 
 from .path_utils import ensure_project_on_path
 
 JOINT_NAMES = ("joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6")
+TRACKED_OBJECTS = ("red_block", "blue_cylinder", "green_bolt_box", "yellow_cap")
 GRIPPER_OPEN_M = 0.038
 GRIPPER_CLOSED_M = 0.011
 HOME_POSE = (0.20, 0.00, 0.24, 0.0)
@@ -44,7 +45,7 @@ class GraspActionServerNode(Node):
         self.declare_parameter("high_conf_thresh", 0.75)
         self.declare_parameter("low_conf_thresh", 0.40)
         self.declare_parameter("max_retries", 3)
-        self.declare_parameter("grasp_z_m", 0.030)
+        self.declare_parameter("grasp_z_m", 0.022)
         self.declare_parameter("approach_z_m", 0.165)
 
         root = ensure_project_on_path(str(self.get_parameter("project_root").value))
@@ -92,13 +93,14 @@ class GraspActionServerNode(Node):
         self.create_subscription(
             String, "/vision/all_detections", self._on_all_detections, 10, callback_group=self._cb_group
         )
-        self.create_subscription(
-            TFMessage,
-            "/world/desktop_grasp_world/dynamic_pose/info",
-            self._on_dynamic_poses,
-            10,
-            callback_group=self._cb_group,
-        )
+        for obj_name in TRACKED_OBJECTS:
+            self.create_subscription(
+                Pose,
+                f"/model/{obj_name}/pose",
+                lambda msg, name=obj_name: self._on_object_pose(name, msg),
+                10,
+                callback_group=self._cb_group,
+            )
         self.create_subscription(
             Float64MultiArray, "/arm/teleop_pose_cmd", self._on_teleop_pose, 10, callback_group=self._cb_group
         )
@@ -137,10 +139,9 @@ class GraspActionServerNode(Node):
         except Exception:
             pass
 
-    def _on_dynamic_poses(self, msg: TFMessage) -> None:
+    def _on_object_pose(self, obj_name: str, msg: Pose) -> None:
         with self._lock:
-            for tf in msg.transforms:
-                self._world_object_z[tf.child_frame_id] = float(tf.transform.translation.z)
+            self._world_object_z[obj_name] = float(msg.position.z)
 
     def _on_goal(self, goal_request: PickAndPlace.Goal) -> GoalResponse:
         self.get_logger().info(
@@ -202,7 +203,18 @@ class GraspActionServerNode(Node):
                 return False, "CANCELED"
             self._publish_joints(q_step)
             time.sleep(dt)
-        time.sleep(0.15)
+
+        # 闭环到位确认：等待物理关节真正收敛到目标角（避免虚拟机 RTF<100% 时还没到位就提前闭爪！）
+        settle_deadline = time.monotonic() + 1.6
+        while time.monotonic() < settle_deadline:
+            if goal_handle is not None and goal_handle.is_cancel_requested:
+                return False, "CANCELED"
+            self._publish_joints(ik.joint_angles_rad)
+            with self._lock:
+                err_max = float(np.max(np.abs(self._current_q - ik.joint_angles_rad)))
+            if err_max < 0.02:
+                break
+            time.sleep(0.04)
         return True, "OK"
 
     # ------------------------------------------------------------------ 键盘遥操作

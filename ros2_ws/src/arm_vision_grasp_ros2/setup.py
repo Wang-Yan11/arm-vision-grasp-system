@@ -32,6 +32,7 @@ setup(
             "keyboard_arm_teleop_node = arm_vision_grasp_ros2.keyboard_arm_teleop_node:main",
             "nl_command_node = arm_vision_grasp_ros2.nl_command_node:main",
             "spawn_random_scene = arm_vision_grasp_ros2.spawn_random_scene:main",
+            "gazebo_physics_benchmark = arm_vision_grasp_ros2.gazebo_physics_benchmark:main",
         ],
     },
 )

@@ -94,6 +94,7 @@ def test_all_ros2_scripts_syntax_and_spawner_logic() -> None:
         PKG_DIR / "arm_vision_grasp_ros2" / "keyboard_arm_teleop_node.py",
         PKG_DIR / "arm_vision_grasp_ros2" / "nl_command_node.py",
         PKG_DIR / "arm_vision_grasp_ros2" / "spawn_random_scene.py",
+        PKG_DIR / "arm_vision_grasp_ros2" / "gazebo_physics_benchmark.py",
     ]
     for pf in py_files:
         ast.parse(pf.read_text(encoding="utf-8"), filename=str(pf))
