@@ -1,9 +1,10 @@
-"""Gazebo Harmonic 3D 桌面随机工件生成器（支持一键随机刷新桌面布局！）。
+"""Gazebo Harmonic 3D 桌面随机工件生成器（支持 sim 彩色标准件 与 real_desk 真实桌面数字孪生两种模式！）。
 
-功能：
-1. 生成带真实质量、转动惯量和高摩擦表面的 4 类 3D 工件刚体（red_block / blue_cylinder / green_bolt_box / yellow_cap）；
-2. 在安全抓取工作区内随机采样互不重叠的位置 (x, y) 与旋转角 yaw；
-3. 支持 `--reset` 先清空旧工件再重新随机生成，方便演示多场景泛化或跑 40 轮 Gazebo 物理 Benchmark！
+模式说明：
+- `--mode real_desk`（数字孪生模式）：在用户实拍木纹桌面上生成贴合真实照片纹理的
+  茶包 (`tea_pack`)、蓝牙耳机盒 (`earbud_case`)、半透明白盖喷雾瓶 (`spray_bottle`)、空调遥控器 (`remote_control`)，
+  直接由用户实拍训练的 `weights/real_desk_best.onnx` 实时检测与抓取！
+- `--mode sim`（标准基准件模式）：生成红方块、蓝圆柱、绿零件盒、黄瓶盖 4 类 3D 刚体用于标准物理评测。
 """
 
 from __future__ import annotations
@@ -14,40 +15,182 @@ import random
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
 class WorkpieceSpec:
     name: str
-    shape: str                  # "box" | "cylinder"
-    size: tuple[float, ...]     # box: (lx, ly, lz); cylinder: (radius, length)
+    shape: str                  # "box" | "cylinder" | "bottle"
+    size: tuple[float, ...]     # box: (lx, ly, lz); cylinder/bottle: (radius, length)
     mass_kg: float
     rgba: tuple[float, float, float, float]
+    top_texture: str = ""       # 可选：worlds/textures/ 下的真实实拍顶部贴图文件名
 
 
-WORKPIECE_SPECS: list[WorkpieceSpec] = [
+SIM_WORKPIECE_SPECS: list[WorkpieceSpec] = [
     WorkpieceSpec("red_block", "box", (0.044, 0.044, 0.044), 0.065, (0.86, 0.14, 0.14, 1.0)),
     WorkpieceSpec("blue_cylinder", "cylinder", (0.022, 0.048), 0.060, (0.14, 0.36, 0.88, 1.0)),
     WorkpieceSpec("green_bolt_box", "box", (0.056, 0.036, 0.036), 0.070, (0.15, 0.68, 0.24, 1.0)),
     WorkpieceSpec("yellow_cap", "cylinder", (0.021, 0.032), 0.045, (0.94, 0.78, 0.12, 1.0)),
 ]
 
+REAL_DESK_SPECS: list[WorkpieceSpec] = [
+    WorkpieceSpec("tea_pack", "box", (0.056, 0.048, 0.032), 0.055, (0.62, 0.34, 0.24, 1.0), "tea_pack_top.png"),
+    WorkpieceSpec("earbud_case", "box", (0.054, 0.046, 0.032), 0.060, (0.76, 0.80, 0.84, 1.0), "earbud_case_top.png"),
+    WorkpieceSpec("spray_bottle", "bottle", (0.020, 0.064), 0.055, (0.92, 0.94, 0.96, 0.58), "spray_bottle_top.png"),
+    WorkpieceSpec("remote_control", "box", (0.044, 0.108, 0.030), 0.085, (0.94, 0.94, 0.95, 1.0), "remote_control_top.png"),
+]
+
+# 保持向后兼容（供单元测试直接引用）
+WORKPIECE_SPECS = SIM_WORKPIECE_SPECS
+
+
+def _resolve_texture_uri(filename: str) -> str:
+    if not filename:
+        return ""
+    try:
+        from ament_index_python.packages import get_package_share_directory
+
+        share_dir = Path(get_package_share_directory("arm_vision_grasp_ros2"))
+        p = share_dir / "worlds" / "textures" / filename
+        if p.exists():
+            return f"file://{p.resolve()}"
+    except Exception:
+        pass
+    # 离线本地回退路径
+    local = Path(__file__).resolve().parent.parent / "worlds" / "textures" / filename
+    return f"file://{local.resolve()}"
+
 
 def build_workpiece_sdf(spec: WorkpieceSpec) -> str:
-    """生成带合理惯量张量与高摩擦表面的单个工件 SDF XML 字符串。"""
+    """生成带合理惯量、高摩擦表面、真实照片 PBR 贴图与 PosePublisher 的 3D 工件 SDF XML。"""
     m = spec.mass_kg
     r, g, b, a = spec.rgba
+    tex_uri = _resolve_texture_uri(spec.top_texture)
+
     if spec.shape == "box":
         lx, ly, lz = spec.size
         ixx = m * (ly * ly + lz * lz) / 12.0
         iyy = m * (lx * lx + lz * lz) / 12.0
         izz = m * (lx * lx + ly * ly) / 12.0
-        geom_xml = f"<box><size>{lx:.4f} {ly:.4f} {lz:.4f}</size></box>"
+        coll_xml = f"<box><size>{lx:.4f} {ly:.4f} {lz:.4f}</size></box>"
+        if tex_uri:
+            # 主体纯色 + 顶面超薄高清照片贴片，俯拍视角完全还原真实物体表面！
+            visuals_xml = f"""
+      <visual name="body_visual">
+        <geometry><box><size>{lx:.4f} {ly:.4f} {lz:.4f}</size></box></geometry>
+        <material>
+          <ambient>{r:.2f} {g:.2f} {b:.2f} 1</ambient>
+          <diffuse>{r:.2f} {g:.2f} {b:.2f} 1</diffuse>
+          <specular>0.12 0.12 0.12 1</specular>
+        </material>
+      </visual>
+      <visual name="top_photo_visual">
+        <pose>0 0 {lz / 2.0 + 0.0004:.5f} 0 0 0</pose>
+        <geometry><box><size>{lx * 0.99:.4f} {ly * 0.99:.4f} 0.0008</size></box></geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr>
+            <metal>
+              <albedo_map>{tex_uri}</albedo_map>
+              <roughness>0.65</roughness>
+              <metalness>0.05</metalness>
+            </metal>
+          </pbr>
+        </material>
+      </visual>"""
+        else:
+            visuals_xml = f"""
+      <visual name="visual">
+        <geometry>{coll_xml}</geometry>
+        <material>
+          <ambient>{r:.2f} {g:.2f} {b:.2f} {a:.2f}</ambient>
+          <diffuse>{r:.2f} {g:.2f} {b:.2f} {a:.2f}</diffuse>
+          <specular>0.12 0.12 0.12 1</specular>
+        </material>
+      </visual>"""
+
+    elif spec.shape == "bottle":
+        rad, length = spec.size
+        ixx = iyy = m * (3 * rad * rad + length * length) / 12.0
+        izz = m * rad * rad / 2.0
+        coll_xml = f"<cylinder><radius>{rad:.4f}</radius><length>{length:.4f}</length></cylinder>"
+        # 逼真双层结构：半透明磨砂瓶身 + 白色喷雾泵头 + 白色顶盖
+        visuals_xml = f"""
+      <visual name="bottle_body">
+        <pose>0 0 -0.012 0 0 0</pose>
+        <geometry><cylinder><radius>{rad:.4f}</radius><length>0.048</length></cylinder></geometry>
+        <material>
+          <ambient>0.90 0.92 0.95 0.55</ambient>
+          <diffuse>0.90 0.93 0.96 0.55</diffuse>
+          <specular>0.35 0.35 0.35 1</specular>
+        </material>
+      </visual>
+      <visual name="bottle_collar">
+        <pose>0 0 0.018 0 0 0</pose>
+        <geometry><cylinder><radius>{rad * 0.78:.4f}</radius><length>0.014</length></cylinder></geometry>
+        <material>
+          <ambient>0.96 0.96 0.96 1</ambient>
+          <diffuse>0.98 0.98 0.98 1</diffuse>
+        </material>
+      </visual>
+      <visual name="bottle_cap">
+        <pose>0 0 0.026 0 0 0</pose>
+        <geometry><cylinder><radius>{rad * 0.72:.4f}</radius><length>0.012</length></cylinder></geometry>
+        <material>
+          <ambient>0.98 0.98 0.98 1</ambient>
+          <diffuse>1.00 1.00 1.00 1</diffuse>
+        </material>
+      </visual>
+      <visual name="bottle_top_photo">
+        <pose>0 0 0.0324 0 0 0</pose>
+        <geometry><box><size>{rad * 1.9:.4f} {rad * 1.9:.4f} 0.0008</size></box></geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr>
+            <metal>
+              <albedo_map>{tex_uri}</albedo_map>
+              <roughness>0.55</roughness>
+              <metalness>0.05</metalness>
+            </metal>
+          </pbr>
+        </material>
+      </visual>"""
+
     else:
         rad, length = spec.size
         ixx = iyy = m * (3 * rad * rad + length * length) / 12.0
         izz = m * rad * rad / 2.0
-        geom_xml = f"<cylinder><radius>{rad:.4f}</radius><length>{length:.4f}</length></cylinder>"
+        coll_xml = f"<cylinder><radius>{rad:.4f}</radius><length>{length:.4f}</length></cylinder>"
+        if tex_uri:
+            visuals_xml = f"""
+      <visual name="body_visual">
+        <geometry>{coll_xml}</geometry>
+        <material>
+          <ambient>{r:.2f} {g:.2f} {b:.2f} 1</ambient>
+          <diffuse>{r:.2f} {g:.2f} {b:.2f} 1</diffuse>
+          <pbr>
+            <metal>
+              <albedo_map>{tex_uri}</albedo_map>
+              <roughness>0.35</roughness>
+              <metalness>0.25</metalness>
+            </metal>
+          </pbr>
+        </material>
+      </visual>"""
+        else:
+            visuals_xml = f"""
+      <visual name="visual">
+        <geometry>{coll_xml}</geometry>
+        <material>
+          <ambient>{r:.2f} {g:.2f} {b:.2f} {a:.2f}</ambient>
+          <diffuse>{r:.2f} {g:.2f} {b:.2f} {a:.2f}</diffuse>
+          <specular>0.12 0.12 0.12 1</specular>
+        </material>
+      </visual>"""
 
     return f"""<?xml version="1.0"?>
 <sdf version="1.9">
@@ -63,7 +206,7 @@ def build_workpiece_sdf(spec: WorkpieceSpec) -> str:
         </inertia>
       </inertial>
       <collision name="collision">
-        <geometry>{geom_xml}</geometry>
+        <geometry>{coll_xml}</geometry>
         <surface>
           <friction>
             <ode><mu>2.2</mu><mu2>2.2</mu2></ode>
@@ -73,14 +216,7 @@ def build_workpiece_sdf(spec: WorkpieceSpec) -> str:
           </contact>
         </surface>
       </collision>
-      <visual name="visual">
-        <geometry>{geom_xml}</geometry>
-        <material>
-          <ambient>{r:.2f} {g:.2f} {b:.2f} {a:.2f}</ambient>
-          <diffuse>{r:.2f} {g:.2f} {b:.2f} {a:.2f}</diffuse>
-          <specular>0.12 0.12 0.12 1</specular>
-        </material>
-      </visual>
+      {visuals_xml}
     </link>
     <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
       <publish_link_pose>false</publish_link_pose>
@@ -101,10 +237,10 @@ def sample_non_overlapping_poses(
     """采样互不重叠且避开两侧分拣区的桌面随机位姿 (spec, x, y, z, yaw)。"""
     if not randomize:
         fixed = [
-            (0.28, 0.00, 0.35),
-            (0.34, 0.09, 0.00),
-            (0.24, 0.10, -0.45),
-            (0.35, -0.07, 0.20),
+            (0.28, -0.02, 0.25),
+            (0.35, 0.08, 0.10),
+            (0.24, 0.09, 0.00),
+            (0.34, -0.08, 0.15),
         ]
         out = []
         for spec, (x, y, yaw) in zip(specs, fixed):
@@ -118,9 +254,9 @@ def sample_non_overlapping_poses(
 
     for spec in specs:
         hz = (spec.size[2] if spec.shape == "box" else spec.size[1]) / 2.0 + 0.003
-        for _ in range(100):
-            x = round(rng.uniform(0.20, 0.38), 3)
-            y = round(rng.uniform(-0.11, 0.11), 3)
+        for _ in range(200):
+            x = round(rng.uniform(0.19, 0.39), 3)
+            y = round(rng.uniform(-0.12, 0.12), 3)
             if all(math.hypot(x - px, y - py) >= 0.095 for px, py in placed):
                 placed.append((x, y))
                 yaw = round(rng.uniform(-math.pi / 2.0, math.pi / 2.0), 3)
@@ -130,8 +266,9 @@ def sample_non_overlapping_poses(
 
 
 def remove_existing_workpieces(world: str = "desktop_grasp_world") -> None:
-    """调用 Gazebo Harmonic remove 服务移除旧工件，支持无重启连续刷场景。"""
-    for spec in WORKPIECE_SPECS:
+    """移除全部旧工件（同时兼容 sim 与 real_desk 两套名称）。"""
+    all_names = [s.name for s in SIM_WORKPIECE_SPECS] + [s.name for s in REAL_DESK_SPECS]
+    for name in all_names:
         cmd = [
             "gz",
             "service",
@@ -142,9 +279,9 @@ def remove_existing_workpieces(world: str = "desktop_grasp_world") -> None:
             "--reptype",
             "gz.msgs.Boolean",
             "--timeout",
-            "1500",
+            "1000",
             "--req",
-            f'name: "{spec.name}" type: MODEL',
+            f'name: "{name}" type: MODEL',
         ]
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     time.sleep(0.25)
@@ -155,12 +292,14 @@ def spawn_scene_in_gazebo(
     seed: int | None = None,
     randomize: bool = True,
     reset: bool = False,
+    mode: str = "sim",
 ) -> list[dict]:
     """在运行中的 Gazebo Harmonic 世界中生成全套 3D 工件刚体。"""
     if reset:
         remove_existing_workpieces(world)
 
-    placements = sample_non_overlapping_poses(WORKPIECE_SPECS, seed=seed, randomize=randomize)
+    specs = REAL_DESK_SPECS if mode == "real_desk" else SIM_WORKPIECE_SPECS
+    placements = sample_non_overlapping_poses(specs, seed=seed, randomize=randomize)
     spawned = []
     for spec, x, y, z, yaw in placements:
         sdf_xml = build_workpiece_sdf(spec)
@@ -188,17 +327,18 @@ def spawn_scene_in_gazebo(
         ok = res.returncode == 0
         spawned.append({"name": spec.name, "x": x, "y": y, "z": round(z, 4), "yaw_rad": yaw, "ok": ok})
         tag = "✅" if ok else "⚠️"
-        print(f"{tag} 生成 3D 工件 {spec.name:15s} @ (x={x:.3f}, y={y:+.3f}, z={z:.3f}, yaw={math.degrees(yaw):+.1f}°)")
+        print(f"{tag} [{mode}] 生成 3D 物体 {spec.name:15s} @ (x={x:.3f}, y={y:+.3f}, z={z:.3f}, yaw={math.degrees(yaw):+.1f}°)")
     return spawned
 
 
 def main(args=None) -> None:
     parser = argparse.ArgumentParser(description="Gazebo Harmonic 随机 3D 桌面工件生成器")
     parser.add_argument("--world", type=str, default="desktop_grasp_world")
-    parser.add_argument("--seed", type=int, default=None, help="随机种子（留空则每次不同）")
-    parser.add_argument("--fixed", action="store_true", help="使用确定性初始摆放而非随机位置")
-    parser.add_argument("--reset", action="store_true", help="先删除旧工件再重新生成随机桌面")
-    parser.add_argument("--delay", type=float, default=0.0, help="启动后延时秒数（Launch 时等待 Gazebo 就绪）")
+    parser.add_argument("--mode", choices=["sim", "real_desk"], default="real_desk", help="sim=彩色方块 | real_desk=真实照片贴图4件套")
+    parser.add_argument("--seed", type=int, default=None, help="随机种子")
+    parser.add_argument("--fixed", action="store_true", help="使用确定性初始摆放")
+    parser.add_argument("--reset", action="store_true", help="先删除旧工件再重新生成")
+    parser.add_argument("--delay", type=float, default=0.0, help="启动延时秒数")
     parsed, _ = parser.parse_known_args()
 
     if parsed.delay > 0:
@@ -208,6 +348,7 @@ def main(args=None) -> None:
         seed=parsed.seed,
         randomize=not parsed.fixed,
         reset=parsed.reset,
+        mode=parsed.mode,
     )
 
 

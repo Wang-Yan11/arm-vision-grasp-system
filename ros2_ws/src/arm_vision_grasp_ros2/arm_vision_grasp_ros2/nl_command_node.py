@@ -64,8 +64,9 @@ def main(args=None) -> None:
 
     print("\n" + "=" * 68)
     print("🧠 V2.0 中文自然语言机械臂指挥台（接入 ROS 2 Action + Gazebo 6-DOF）")
-    print("   示例指令：先把红方块抓到左边，再把绿零件盒放到右边")
-    print("   快捷命令：输入 random 刷新随机 3D 桌面 | 输入 q 退出")
+    print("   真实桌面示例：先把茶包抓到左边，再把遥控器放到右边 / 把喷雾瓶抓到右边")
+    print("   标准方块示例：先把红方块抓到左边，再把蓝圆柱放到右边")
+    print("   快捷命令：输入 random 刷新真实桌面 4 件套 | 输入 q 退出")
     print("=" * 68)
 
     try:
@@ -76,7 +77,10 @@ def main(args=None) -> None:
             if text.lower() in {"q", "quit", "exit"}:
                 break
             if text.lower() in {"random", "reset", "随机"}:
-                subprocess.run(["ros2", "run", "arm_vision_grasp_ros2", "spawn_random_scene", "--reset"], check=False)
+                subprocess.run(
+                    ["ros2", "run", "arm_vision_grasp_ros2", "spawn_random_scene", "--mode", "real_desk", "--reset"],
+                    check=False,
+                )
                 continue
             try:
                 steps = node.planner.plan(text)

@@ -39,6 +39,7 @@ class VisionDetectorNode(Node):
         self.declare_parameter("project_root", "")
         self.declare_parameter("calib_file", "configs/hand_eye_calib.yaml")
         self.declare_parameter("weights_file", "weights/best.onnx")
+        self.declare_parameter("class_names", "")
         self.declare_parameter("publish_static_tf", True)
 
         self.target_class = str(self.get_parameter("target_class").value)
@@ -47,6 +48,8 @@ class VisionDetectorNode(Node):
         root = ensure_project_on_path(str(self.get_parameter("project_root").value))
         calib_rel = str(self.get_parameter("calib_file").value)
         weights_rel = str(self.get_parameter("weights_file").value)
+        cls_raw = str(self.get_parameter("class_names").value).strip()
+        class_names = [c.strip() for c in cls_raw.split(",") if c.strip()] if cls_raw else None
         pub_tf = bool(self.get_parameter("publish_static_tf").value)
 
         from src.grasp_pose_estimator import estimate_grasp_orientation
@@ -55,7 +58,7 @@ class VisionDetectorNode(Node):
 
         self._estimate_orientation = estimate_grasp_orientation
         weights_path = Path(weights_rel) if Path(weights_rel).is_absolute() else (root / weights_rel)
-        self.detector = OnnxWorkpieceDetector(weights_path, 640, conf_th, iou_th)
+        self.detector = OnnxWorkpieceDetector(weights_path, 640, conf_th, iou_th, class_names=class_names)
 
         calib_path = Path(calib_rel) if Path(calib_rel).is_absolute() else (root / calib_rel)
         self.calibrator = PlanarHandEyeCalibrator.load(calib_path) if calib_path.exists() else build_default_sim_calibration()[0]

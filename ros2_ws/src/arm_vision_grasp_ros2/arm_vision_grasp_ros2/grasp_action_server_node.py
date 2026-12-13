@@ -32,7 +32,16 @@ from arm_vision_grasp_interfaces.action import PickAndPlace
 from .path_utils import ensure_project_on_path
 
 JOINT_NAMES = ("joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6")
-TRACKED_OBJECTS = ("red_block", "blue_cylinder", "green_bolt_box", "yellow_cap")
+TRACKED_OBJECTS = (
+    "red_block",
+    "blue_cylinder",
+    "green_bolt_box",
+    "yellow_cap",
+    "tea_pack",
+    "earbud_case",
+    "spray_bottle",
+    "remote_control",
+)
 GRIPPER_OPEN_M = 0.038
 GRIPPER_CLOSED_M = 0.011
 HOME_POSE = (0.20, 0.00, 0.24, 0.0)
@@ -75,6 +84,7 @@ class GraspActionServerNode(Node):
         self._latest_detections: list[dict[str, Any]] = []
         self._latest_det_stamp: float = 0.0
         self._world_object_z: dict[str, float] = {}
+        self._zone_place_count: dict[str, int] = {"left": 0, "right": 0, "center": 0}
 
         self._cb_group = ReentrantCallbackGroup()
 
@@ -371,12 +381,18 @@ class GraspActionServerNode(Node):
                     self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.25)
                     continue
 
-                # 5. 平移至分拣区上方 -> 下降松爪 -> 抬起归位 Home
-                self._publish_feedback(goal_handle, "PLACING", 86.0, f"运送至 {sort_zone} 分拣区 ({sort_x:.2f}, {sort_y:+.2f})")
-                self._move_smooth_to(sort_x, sort_y, self.approach_z_m, 0.0, duration_s=1.3, goal_handle=goal_handle)
-                self._move_smooth_to(sort_x, sort_y, 0.055, 0.0, duration_s=0.9, goal_handle=goal_handle)
+                # 5. 平移至分拣区上方 -> 轻放到贴近桌面高度 (0.026m) 松爪 -> 垂直抬起归位
+                # 同一分拣区连续放多个物体时微调前后偏移，避免第 2 个砸在第 1 个身上
+                slot_idx = self._zone_place_count.get(sort_zone, 0) % 3
+                dx_slot = (0.0, -0.055, 0.055)[slot_idx]
+                px_drop = max(0.14, min(0.36, sort_x + dx_slot))
+                place_z_m = max(0.024, self.grasp_z_m + 0.004)
+                self._publish_feedback(goal_handle, "PLACING", 86.0, f"运送至 {sort_zone} 分拣区 ({px_drop:.2f}, {sort_y:+.2f}) 轻放")
+                self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=1.3, goal_handle=goal_handle)
+                self._move_smooth_to(px_drop, sort_y, place_z_m, 0.0, duration_s=1.1, goal_handle=goal_handle)
                 self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.45)
-                self._move_smooth_to(sort_x, sort_y, self.approach_z_m, 0.0, duration_s=0.8, goal_handle=goal_handle)
+                self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=0.8, goal_handle=goal_handle)
+                self._zone_place_count[sort_zone] = self._zone_place_count.get(sort_zone, 0) + 1
 
                 self._publish_feedback(goal_handle, "HOMING", 96.0, "放置完成，返回安全 Home 位姿")
                 self._move_smooth_to(*HOME_POSE, duration_s=1.0, goal_handle=goal_handle)

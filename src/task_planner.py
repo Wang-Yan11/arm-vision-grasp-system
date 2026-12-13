@@ -119,13 +119,15 @@ def _parse_chinese_locally(instruction: str) -> list[GraspTaskStep]:
 
     for clause in clauses:
         lower = clause.lower()
-        found_cls = None
+        # 支持同一句里并列多个目标，例如「把茶包和遥控器都抓到左边」
+        matched_in_clause: list[tuple[int, str]] = []
         for cls_name, aliases in CLASS_ALIASES.items():
-            if any(a in lower for a in aliases):
-                found_cls = cls_name
-                break
-        if found_cls is None:
+            positions = [lower.find(a) for a in aliases if a in lower]
+            if positions:
+                matched_in_clause.append((min(positions), cls_name))
+        if not matched_in_clause:
             continue
+        matched_in_clause.sort(key=lambda item: item[0])
 
         found_zone = "left"
         for z_name, aliases in ZONE_ALIASES.items():
@@ -133,15 +135,16 @@ def _parse_chinese_locally(instruction: str) -> list[GraspTaskStep]:
                 found_zone = z_name
                 break
 
-        steps.append(
-            GraspTaskStep(
-                target_class=found_cls,
-                sort_zone=found_zone,
-                sort_pose_m=SORT_ZONES_M[found_zone],
-                skill_sequence=list(default_chain),
-                planner_source="local_rule_parser",
+        for _, found_cls in matched_in_clause:
+            steps.append(
+                GraspTaskStep(
+                    target_class=found_cls,
+                    sort_zone=found_zone,
+                    sort_pose_m=SORT_ZONES_M[found_zone],
+                    skill_sequence=list(default_chain),
+                    planner_source="local_rule_parser",
+                )
             )
-        )
 
     if not steps:
         raise ValueError(
