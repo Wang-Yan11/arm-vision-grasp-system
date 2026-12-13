@@ -1,0 +1,360 @@
+<?xml version="1.0"?>
+<!--
+  V2.0 六轴桌面视觉抓取机械臂 URDF/Xacro（与 src/kinematics_6dof.py 1:1 严格对齐！）
+  核心尺寸参数：
+    d1     = 0.16 m (base_link -> joint_1/joint_2 肩关节高度)
+    L2     = 0.34 m (大臂长度)
+    L3     = 0.32 m (小臂长度)
+    d_tool = 0.12 m (腕关节到双指指尖 TCP 距离)
+  附带组件：
+    - 高摩擦平行双指夹爪（finger_left_joint / finger_right_joint）
+    - 眼在手外俯拍相机（camera_link，位于 x=0.27, y=0.0, z=0.58 垂直俯视桌面）
+    - Gazebo Harmonic 原生 JointPositionController + JointStatePublisher 插件
+-->
+<robot name="desktop_arm_6dof" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:property name="d1" value="0.16"/>
+  <xacro:property name="l2" value="0.34"/>
+  <xacro:property name="l3" value="0.32"/>
+  <xacro:property name="d_tool" value="0.12"/>
+  <xacro:property name="pi_val" value="3.141592653589793"/>
+
+  <!-- 材质配色（深灰铝机身 + 橙色关节环 + 金属银夹爪） -->
+  <material name="arm_dark"><color rgba="0.14 0.16 0.20 1.0"/></material>
+  <material name="arm_slate"><color rgba="0.24 0.29 0.36 1.0"/></material>
+  <material name="arm_accent"><color rgba="0.95 0.55 0.12 1.0"/></material>
+  <material name="arm_silver"><color rgba="0.78 0.82 0.86 1.0"/></material>
+  <material name="camera_body"><color rgba="0.12 0.45 0.78 1.0"/></material>
+
+  <!-- 规则圆柱惯量宏 -->
+  <xacro:macro name="cylinder_inertial" params="m r h z_off:=0">
+    <inertial>
+      <origin xyz="0 0 ${z_off}" rpy="0 0 0"/>
+      <mass value="${m}"/>
+      <inertia
+        ixx="${m * (3*r*r + h*h) / 12.0}" ixy="0" ixz="0"
+        iyy="${m * (3*r*r + h*h) / 12.0}" iyz="0"
+        izz="${m * r * r / 2.0}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- 规则长方体惯量宏 -->
+  <xacro:macro name="box_inertial" params="m x y z ox:=0 oy:=0 oz:=0">
+    <inertial>
+      <origin xyz="${ox} ${oy} ${oz}" rpy="0 0 0"/>
+      <mass value="${m}"/>
+      <inertia
+        ixx="${m * (y*y + z*z) / 12.0}" ixy="0" ixz="0"
+        iyy="${m * (x*x + z*z) / 12.0}" iyz="0"
+        izz="${m * (x*x + y*y) / 12.0}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- 世界固定基准：将底座牢牢锁在工作台 (0, 0, 0) 上 -->
+  <link name="world"/>
+  <joint name="world_to_base" type="fixed">
+    <parent link="world"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- 底座 link (高度 d1 = 0.16m) -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0.01" rpy="0 0 0"/>
+      <geometry><box size="0.16 0.16 0.02"/></geometry>
+      <material name="arm_dark"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 ${d1/2.0}" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.055" length="${d1}"/></geometry>
+      <material name="arm_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${d1/2.0}" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.055" length="${d1}"/></geometry>
+    </collision>
+    <xacro:cylinder_inertial m="3.0" r="0.06" h="${d1}" z_off="${d1/2.0}"/>
+  </link>
+
+  <!-- Joint 1: 底座回转 (Z轴, [-170°, +170°]) -->
+  <joint name="joint_1" type="revolute">
+    <parent link="base_link"/>
+    <child link="link_1"/>
+    <origin xyz="0 0 ${d1}" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.967" upper="2.967" effort="60.0" velocity="2.5"/>
+    <dynamics damping="0.8" friction="0.1"/>
+  </joint>
+  <link name="link_1">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.048" length="0.06"/></geometry>
+      <material name="arm_accent"/>
+    </visual>
+    <xacro:cylinder_inertial m="0.5" r="0.048" h="0.06" z_off="0"/>
+  </link>
+
+  <!-- Joint 2: 肩部俯仰 (Y轴, [-115°, +125°]) -> 大臂 L2 = 0.34m -->
+  <joint name="joint_2" type="revolute">
+    <parent link="link_1"/>
+    <child link="link_2"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.007" upper="2.182" effort="60.0" velocity="2.2"/>
+    <dynamics damping="0.8" friction="0.1"/>
+  </joint>
+  <link name="link_2">
+    <visual>
+      <origin xyz="0 0 ${l2/2.0}" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.026" length="${l2}"/></geometry>
+      <material name="arm_slate"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="${pi_val/2.0} 0 0"/>
+      <geometry><cylinder radius="0.036" length="0.07"/></geometry>
+      <material name="arm_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${l2/2.0}" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.022" length="${l2 - 0.06}"/></geometry>
+    </collision>
+    <xacro:cylinder_inertial m="0.55" r="0.026" h="${l2}" z_off="${l2/2.0}"/>
+  </link>
+
+  <!-- Joint 3: 肘部俯仰 (Y轴, [-165°, +165°]) -> 小臂 L3 = 0.32m -->
+  <joint name="joint_3" type="revolute">
+    <parent link="link_2"/>
+    <child link="link_3"/>
+    <origin xyz="0 0 ${l2}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.880" upper="2.880" effort="50.0" velocity="2.5"/>
+    <dynamics damping="0.6" friction="0.1"/>
+  </joint>
+  <link name="link_3">
+    <visual>
+      <origin xyz="0 0 ${l3/2.0}" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.022" length="${l3}"/></geometry>
+      <material name="arm_slate"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="${pi_val/2.0} 0 0"/>
+      <geometry><cylinder radius="0.032" length="0.065"/></geometry>
+      <material name="arm_accent"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${l3/2.0}" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.018" length="${l3 - 0.06}"/></geometry>
+    </collision>
+    <xacro:cylinder_inertial m="0.40" r="0.022" h="${l3}" z_off="${l3/2.0}"/>
+  </link>
+
+  <!-- Joint 4: 腕部俯仰 (Y轴, [-165°, +165°]) -->
+  <joint name="joint_4" type="revolute">
+    <parent link="link_3"/>
+    <child link="link_4"/>
+    <origin xyz="0 0 ${l3}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.880" upper="2.880" effort="30.0" velocity="3.0"/>
+    <dynamics damping="0.4" friction="0.05"/>
+  </joint>
+  <link name="link_4">
+    <visual>
+      <origin xyz="0 0 0" rpy="${pi_val/2.0} 0 0"/>
+      <geometry><cylinder radius="0.026" length="0.055"/></geometry>
+      <material name="arm_dark"/>
+    </visual>
+    <xacro:cylinder_inertial m="0.18" r="0.026" h="0.055" z_off="0"/>
+  </link>
+
+  <!-- Joint 5: 夹爪偏航旋转 (Z轴, [-180°, +180°]) -->
+  <joint name="joint_5" type="revolute">
+    <parent link="link_4"/>
+    <child link="link_5"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1416" upper="3.1416" effort="25.0" velocity="3.5"/>
+    <dynamics damping="0.3" friction="0.05"/>
+  </joint>
+  <link name="link_5">
+    <visual>
+      <origin xyz="0 0 0.022" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.022" length="0.044"/></geometry>
+      <material name="arm_accent"/>
+    </visual>
+    <xacro:cylinder_inertial m="0.12" r="0.022" h="0.044" z_off="0.022"/>
+  </link>
+
+  <!-- Joint 6: 末端微调自由度 (X轴, [-120°, +120°]) -->
+  <joint name="joint_6" type="revolute">
+    <parent link="link_5"/>
+    <child link="gripper_base_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-2.094" upper="2.094" effort="20.0" velocity="3.5"/>
+    <dynamics damping="0.3" friction="0.05"/>
+  </joint>
+
+  <!-- 平行双指夹爪掌部 -->
+  <link name="gripper_base_link">
+    <visual>
+      <origin xyz="0 0 0.056" rpy="0 0 0"/>
+      <geometry><box size="0.032 0.110 0.022"/></geometry>
+      <material name="arm_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.056" rpy="0 0 0"/>
+      <geometry><box size="0.030 0.100 0.020"/></geometry>
+    </collision>
+    <xacro:box_inertial m="0.14" x="0.032" y="0.110" z="0.022" oz="0.056"/>
+  </link>
+
+  <!-- 左指（沿 +Y 方向平移开合：0=闭合，0.042=最大张开 88mm） -->
+  <joint name="finger_left_joint" type="prismatic">
+    <parent link="gripper_base_link"/>
+    <child link="finger_left_link"/>
+    <origin xyz="0 0.008 0.095" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="0.042" effort="25.0" velocity="0.3"/>
+    <dynamics damping="1.0" friction="0.2"/>
+  </joint>
+  <link name="finger_left_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.024 0.012 0.062"/></geometry>
+      <material name="arm_silver"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.024 0.012 0.062"/></geometry>
+    </collision>
+    <xacro:box_inertial m="0.04" x="0.024" y="0.012" z="0.062"/>
+  </link>
+
+  <!-- 右指（沿 -Y 方向镜像开合） -->
+  <joint name="finger_right_joint" type="prismatic">
+    <parent link="gripper_base_link"/>
+    <child link="finger_right_link"/>
+    <origin xyz="0 -0.008 0.095" rpy="0 0 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="0.0" upper="0.042" effort="25.0" velocity="0.3"/>
+    <dynamics damping="1.0" friction="0.2"/>
+  </joint>
+  <link name="finger_right_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.024 0.012 0.062"/></geometry>
+      <material name="arm_silver"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.024 0.012 0.062"/></geometry>
+    </collision>
+    <xacro:box_inertial m="0.04" x="0.024" y="0.012" z="0.062"/>
+  </link>
+
+  <!-- 虚拟指尖 TCP 坐标系（精确距离腕关节 d_tool = 0.12 m） -->
+  <joint name="ee_fixed_joint" type="fixed">
+    <parent link="gripper_base_link"/>
+    <child link="ee_link"/>
+    <origin xyz="0 0 ${d_tool}" rpy="0 0 0"/>
+  </joint>
+  <link name="ee_link"/>
+
+  <!-- 眼在手外（Eye-to-Hand）固定俯拍相机：悬停于桌面中心 (0.27, 0.0, 0.58) 垂直向下 -->
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0.27 0.0 0.58" rpy="0 ${pi_val/2.0} 0"/>
+  </joint>
+  <link name="camera_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.035 0.090 0.030"/></geometry>
+      <material name="camera_body"/>
+    </visual>
+    <xacro:box_inertial m="0.10" x="0.035" y="0.090" z="0.030"/>
+  </link>
+
+  <!-- ==================== Gazebo Harmonic 物理材质、相机与关节控制器插件 ==================== -->
+  <gazebo reference="camera_joint">
+    <preserveFixedJoint>true</preserveFixedJoint>
+  </gazebo>
+
+  <gazebo reference="finger_left_link">
+    <mu1>2.8</mu1>
+    <mu2>2.8</mu2>
+    <kp>100000.0</kp>
+    <kd>50.0</kd>
+  </gazebo>
+  <gazebo reference="finger_right_link">
+    <mu1>2.8</mu1>
+    <mu2>2.8</mu2>
+    <kp>100000.0</kp>
+    <kd>50.0</kd>
+  </gazebo>
+
+  <gazebo reference="camera_link">
+    <sensor name="overhead_camera" type="camera">
+      <pose>0 0 0 0 0 0</pose>
+      <topic>/camera/color/image_raw</topic>
+      <gz_frame_id>camera_link</gz_frame_id>
+      <update_rate>15</update_rate>
+      <always_on>true</always_on>
+      <visualize>true</visualize>
+      <camera>
+        <camera_info_topic>/camera/camera_info</camera_info_topic>
+        <horizontal_fov>1.04719755</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.05</near>
+          <far>4.0</far>
+        </clip>
+      </camera>
+    </sensor>
+  </gazebo>
+
+  <!-- 6 个旋转关节 + 2 个夹爪平移关节的 Gazebo Harmonic 原生位置控制器（初始姿态即安全 Home） -->
+  <xacro:macro name="gz_pos_controller" params="jname topic_name p d i_g cmd_lim init_pos">
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>${jname}</joint_name>
+      <topic>${topic_name}</topic>
+      <p_gain>${p}</p_gain>
+      <i_gain>${i_g}</i_gain>
+      <d_gain>${d}</d_gain>
+      <i_max>8.0</i_max>
+      <i_min>-8.0</i_min>
+      <cmd_max>${cmd_lim}</cmd_max>
+      <cmd_min>${-cmd_lim}</cmd_min>
+      <initial_position>${init_pos}</initial_position>
+    </plugin>
+  </xacro:macro>
+
+  <gazebo>
+    <xacro:gz_pos_controller jname="joint_1" topic_name="/arm/joint_1/cmd_pos" p="90.0" d="14.0" i_g="1.5" cmd_lim="60.0" init_pos="0.0"/>
+    <xacro:gz_pos_controller jname="joint_2" topic_name="/arm/joint_2/cmd_pos" p="110.0" d="16.0" i_g="2.0" cmd_lim="60.0" init_pos="-0.2795"/>
+    <xacro:gz_pos_controller jname="joint_3" topic_name="/arm/joint_3/cmd_pos" p="95.0" d="14.0" i_g="1.5" cmd_lim="50.0" init_pos="2.2578"/>
+    <xacro:gz_pos_controller jname="joint_4" topic_name="/arm/joint_4/cmd_pos" p="45.0" d="6.5"  i_g="0.8" cmd_lim="30.0" init_pos="1.1634"/>
+    <xacro:gz_pos_controller jname="joint_5" topic_name="/arm/joint_5/cmd_pos" p="35.0" d="4.5"  i_g="0.5" cmd_lim="25.0" init_pos="0.0"/>
+    <xacro:gz_pos_controller jname="joint_6" topic_name="/arm/joint_6/cmd_pos" p="30.0" d="4.0"  i_g="0.4" cmd_lim="20.0" init_pos="0.0"/>
+    <xacro:gz_pos_controller jname="finger_left_joint"  topic_name="/arm/finger_left/cmd_pos"  p="180.0" d="14.0" i_g="2.0" cmd_lim="22.0" init_pos="0.036"/>
+    <xacro:gz_pos_controller jname="finger_right_joint" topic_name="/arm/finger_right/cmd_pos" p="180.0" d="14.0" i_g="2.0" cmd_lim="22.0" init_pos="0.036"/>
+
+    <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
+      <topic>/joint_states</topic>
+      <joint_name>joint_1</joint_name>
+      <joint_name>joint_2</joint_name>
+      <joint_name>joint_3</joint_name>
+      <joint_name>joint_4</joint_name>
+      <joint_name>joint_5</joint_name>
+      <joint_name>joint_6</joint_name>
+      <joint_name>finger_left_joint</joint_name>
+      <joint_name>finger_right_joint</joint_name>
+    </plugin>
+  </gazebo>
+
+</robot>

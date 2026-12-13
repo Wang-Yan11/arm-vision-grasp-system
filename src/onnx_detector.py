@@ -140,6 +140,7 @@ class OnnxWorkpieceDetector:
         input_size: int = 640,
         conf_thresh: float = 0.35,
         iou_thresh: float = 0.65,
+        class_names: list[str] | None = None,
     ) -> None:
         self.onnx_path = Path(onnx_path)
         if not self.onnx_path.exists():
@@ -148,6 +149,7 @@ class OnnxWorkpieceDetector:
         self.input_size = input_size
         self.conf_thresh = conf_thresh
         self.iou_thresh = iou_thresh
+        self.class_names = list(class_names) if class_names is not None else list(CLASS_NAMES)
 
         self.session = ort.InferenceSession(str(self.onnx_path), providers=["CPUExecutionProvider"])
         self.input_name = self.session.get_inputs()[0].name
@@ -176,7 +178,7 @@ class OnnxWorkpieceDetector:
         for box, sc, cid in zip(boxes, scores, cls_ids):
             x1, y1, x2, y2 = map(float, box)
             u, v = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-            cname = CLASS_NAMES[int(cid)] if 0 <= int(cid) < len(CLASS_NAMES) else f"cls_{cid}"
+            cname = self.class_names[int(cid)] if 0 <= int(cid) < len(self.class_names) else f"cls_{cid}"
             dets.append(
                 Detection(
                     class_id=int(cid),
@@ -204,6 +206,7 @@ class PyTorchWorkpieceDetector:
         input_size: int = 640,
         conf_thresh: float = 0.35,
         iou_thresh: float = 0.65,
+        class_names: list[str] | None = None,
     ) -> None:
         self.pt_path = Path(pt_path)
         if not self.pt_path.exists():
@@ -214,6 +217,7 @@ class PyTorchWorkpieceDetector:
         self.conf_thresh = conf_thresh
         self.iou_thresh = iou_thresh
         self.model = YOLO(str(self.pt_path))
+        self.class_names = list(class_names) if class_names is not None else list(CLASS_NAMES)
 
     def detect(self, frame_bgr: np.ndarray) -> FrameInferenceResult:
         t0 = time.perf_counter()
@@ -234,7 +238,7 @@ class PyTorchWorkpieceDetector:
             for box, sc, cid in zip(xyxy, confs, clss):
                 x1, y1, x2, y2 = map(float, box)
                 u, v = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-                cname = CLASS_NAMES[int(cid)] if 0 <= int(cid) < len(CLASS_NAMES) else f"cls_{cid}"
+                cname = self.class_names[int(cid)] if 0 <= int(cid) < len(self.class_names) else f"cls_{cid}"
                 dets.append(
                     Detection(
                         class_id=int(cid),

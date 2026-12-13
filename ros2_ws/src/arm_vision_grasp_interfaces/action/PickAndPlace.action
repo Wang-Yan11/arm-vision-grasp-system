@@ -1,0 +1,18 @@
+# Goal: 指定抓取的目标类别和分拣区域
+string target_class
+string sort_zone
+---
+# Result: 任务最终状态与物理验证结果
+bool success
+string status_code
+string message
+float32 lifted_height_m
+int32 attempts_used
+---
+# Feedback: 抓取各阶段实时进度与当前末端坐标
+string stage
+float32 progress_pct
+float32 current_x_m
+float32 current_y_m
+float32 current_z_m
+string detail

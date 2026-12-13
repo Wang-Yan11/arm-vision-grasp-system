@@ -26,10 +26,16 @@ SORT_ZONES_M: dict[str, tuple[float, float, float]] = {
 }
 
 CLASS_ALIASES: dict[str, list[str]] = {
+    # Gazebo / 仿真工件 4 类
     "red_block": ["红块", "红方块", "红色方块", "红色铝块", "红色", "red_block", "red"],
     "blue_cylinder": ["蓝柱", "蓝圆柱", "蓝色圆柱", "蓝色", "blue_cylinder", "blue"],
     "green_bolt_box": ["绿盒", "绿零件盒", "绿色盒子", "绿色零件盒", "绿色", "green_bolt_box", "green"],
     "yellow_cap": ["黄盖", "黄瓶盖", "黄色瓶盖", "黄色", "yellow_cap", "yellow"],
+    # 真实桌面实拍 4 类（支持 Sim2Real 实拍模型无缝中文操控）
+    "tea_pack": ["茶包", "小茶包", "方块茶包", "tea_pack", "tea"],
+    "earbud_case": ["耳机", "耳机盒", "蓝牙耳机", "earbud_case", "earbud"],
+    "spray_bottle": ["喷雾", "喷雾瓶", "小瓶子", "透明瓶", "spray_bottle", "spray"],
+    "remote_control": ["遥控器", "空调遥控器", "遥控", "remote_control", "remote"],
 }
 
 ZONE_ALIASES: dict[str, list[str]] = {
@@ -139,7 +145,7 @@ def _parse_chinese_locally(instruction: str) -> list[GraspTaskStep]:
 
     if not steps:
         raise ValueError(
-            f"无法从指令 {instruction!r} 中识别目标工件（支持：红方块 / 蓝圆柱 / 绿零件盒 / 黄瓶盖）"
+            f"无法从指令 {instruction!r} 中识别目标工件（支持：红方块/蓝圆柱/绿零件盒/黄瓶盖 或 茶包/耳机盒/喷雾瓶/遥控器）"
         )
     return steps
 

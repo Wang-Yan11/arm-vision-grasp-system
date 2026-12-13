@@ -80,6 +80,20 @@ def save_yolo_labels(label_path: Path, boxes: list[tuple[int, int, int, int, int
     label_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
 
+def _parse_timestamp_seconds(filename: str) -> int | None:
+    import re
+    from datetime import datetime
+
+    m = re.search(r"(\d{14})", filename)
+    if not m:
+        return None
+    try:
+        dt = datetime.strptime(m.group(1), "%Y%m%d%H%M%S")
+        return int(dt.timestamp())
+    except ValueError:
+        return None
+
+
 def export_train_val_dataset(
     raw_images_dir: Path,
     raw_labels_dir: Path,
@@ -88,7 +102,7 @@ def export_train_val_dataset(
     val_ratio: float = 0.2,
     seed: int = 42,
 ) -> Path:
-    """将已标注图片按 80%/20% 划分至标准 YOLO 目录，并生成可移植的相对路径 dataset.yaml。"""
+    """将已标注图片按场景时间组进行 80%/20% 分组划分（防止相近连拍跨集泄露！），并生成相对路径 dataset.yaml。"""
     exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
     labeled_images = [
         p
@@ -98,10 +112,36 @@ def export_train_val_dataset(
     if not labeled_images:
         raise RuntimeError(f"在 {raw_labels_dir} 中未找到已标注标签，请先至少标注 1 张图片！")
 
+    # 若文件名带时间戳，按 6 秒间隔聚成场景组，整组同进 train 或同进 val（防数据泄露）
+    ts_list = [_parse_timestamp_seconds(p.name) for p in labeled_images]
+    groups: list[list[Path]] = []
+    if all(t is not None for t in ts_list) and len(labeled_images) >= 10:
+        cur_group: list[Path] = [labeled_images[0]]
+        for idx in range(1, len(labeled_images)):
+            if abs(ts_list[idx] - ts_list[idx - 1]) <= 6:  # type: ignore[operator]
+                cur_group.append(labeled_images[idx])
+            else:
+                groups.append(cur_group)
+                cur_group = [labeled_images[idx]]
+        groups.append(cur_group)
+    else:
+        groups = [[p] for p in labeled_images]
+
     rng = random.Random(seed)
-    rng.shuffle(labeled_images)
-    val_count = max(1, int(round(len(labeled_images) * val_ratio))) if len(labeled_images) >= 2 else 0
-    val_set = set(labeled_images[:val_count])
+    rng.shuffle(groups)
+    target_val = max(1, int(round(len(labeled_images) * val_ratio))) if len(labeled_images) >= 2 else 0
+    max_val_allowed = max(target_val + 2, int(round(len(labeled_images) * (val_ratio + 0.08))))
+    val_set: set[Path] = set()
+    # 优先选规模适中的场景组，防止单个大组一次性吞掉超过 50% 的样本
+    for grp in sorted(groups, key=lambda g: (len(g) > max_val_allowed, rng.random())):
+        if len(val_set) >= target_val:
+            break
+        if len(val_set) + len(grp) <= max_val_allowed and (len(labeled_images) - len(val_set) - len(grp)) >= 1:
+            val_set.update(grp)
+    # 若分组过粗导致 val 为空，退化为单图均匀补齐
+    if not val_set and target_val > 0:
+        for p in labeled_images[:: max(1, len(labeled_images) // target_val)][:target_val]:
+            val_set.add(p)
 
     for split in ("train", "val"):
         (out_dir / "images" / split).mkdir(parents=True, exist_ok=True)
@@ -113,8 +153,8 @@ def export_train_val_dataset(
         shutil.copy2(raw_labels_dir / f"{img_path.stem}.txt", out_dir / "labels" / split / f"{img_path.stem}.txt")
 
     yaml_path = out_dir / "dataset.yaml"
+    # 省略 path 字段时 Ultralytics 会自动以 dataset.yaml 所在目录为根，跨 Windows/Linux 100% 可移植
     payload = {
-        "path": ".",
         "train": "images/train",
         "val": "images/val",
         "names": {idx: name for idx, name in enumerate(classes)},
@@ -160,6 +200,13 @@ def run_interactive_labeler(images_dir: Path, out_dir: Path, classes: list[str],
             y1, y2 = sorted((start_pt[1], cur_pt[1]))
             if (x2 - x1) >= 6 and (y2 - y1) >= 6:
                 boxes.append((current_cls, x1, y1, x2, y2))
+        elif event == cv2.EVENT_RBUTTONDOWN:
+            # 右键点击任意已有框内部即可精准删除该框（审核 AI 预标注时超级顺手！）
+            for b_idx in range(len(boxes) - 1, -1, -1):
+                _, bx1, by1, bx2, by2 = boxes[b_idx]
+                if bx1 <= ox <= bx2 and by1 <= oy <= by2:
+                    boxes.pop(b_idx)
+                    break
 
     cv2.setMouseCallback(win_name, _on_mouse)
 
@@ -190,9 +237,11 @@ def run_interactive_labeler(images_dir: Path, out_dir: Path, classes: list[str],
                 p2 = (int(round(cur_pt[0] * scale)), int(round(cur_pt[1] * scale)))
                 cv2.rectangle(disp, p1, p2, col, 2)
 
-            hud = f"[{idx + 1}/{len(images)}] {img_path.name} | Class [{current_cls + 1}]: {classes[current_cls]} | Boxes: {len(boxes)}"
-            cv2.rectangle(disp, (0, 0), (disp.shape[1], 32), (15, 23, 42), -1)
-            cv2.putText(disp, hud, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (56, 189, 248), 2)
+            hud = f"[{idx + 1}/{len(images)}] {img_path.name} | Active [{current_cls + 1}]: {classes[current_cls]} | Boxes: {len(boxes)}"
+            legend = "Keys: " + "  ".join(f"[{i + 1}]{c}" for i, c in enumerate(classes)) + "  |  R-Click=DelBox  Space=Next  q=Finish"
+            cv2.rectangle(disp, (0, 0), (disp.shape[1], 56), (15, 23, 42), -1)
+            cv2.putText(disp, hud, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (56, 189, 248), 2, cv2.LINE_AA)
+            cv2.putText(disp, legend, (10, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (226, 232, 240), 1, cv2.LINE_AA)
             cv2.imshow(win_name, disp)
 
             key = cv2.waitKey(20) & 0xFF

@@ -1,0 +1,82 @@
+# Gazebo Harmonic <-> ROS 2 Jazzy 全链路话题桥接表
+# 包含仿真时钟、关节状态、俯拍 RGB 相机与 CameraInfo、以及 6 轴 + 双指夹爪位置指令！
+
+- ros_topic_name: /clock
+  gz_topic_name: /clock
+  ros_type_name: rosgraph_msgs/msg/Clock
+  gz_type_name: gz.msgs.Clock
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /joint_states
+  gz_topic_name: /joint_states
+  ros_type_name: sensor_msgs/msg/JointState
+  gz_type_name: gz.msgs.Model
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /camera/color/image_raw
+  gz_topic_name: /camera/color/image_raw
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /camera/camera_info
+  gz_topic_name: /camera/camera_info
+  ros_type_name: sensor_msgs/msg/CameraInfo
+  gz_type_name: gz.msgs.CameraInfo
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /world/desktop_grasp_world/dynamic_pose/info
+  gz_topic_name: /world/desktop_grasp_world/dynamic_pose/info
+  ros_type_name: tf2_msgs/msg/TFMessage
+  gz_type_name: gz.msgs.Pose_V
+  direction: GZ_TO_ROS
+
+# 6 轴旋转关节目标位置指令（单位：rad）
+- ros_topic_name: /arm/joint_1/cmd_pos
+  gz_topic_name: /arm/joint_1/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /arm/joint_2/cmd_pos
+  gz_topic_name: /arm/joint_2/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /arm/joint_3/cmd_pos
+  gz_topic_name: /arm/joint_3/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /arm/joint_4/cmd_pos
+  gz_topic_name: /arm/joint_4/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /arm/joint_5/cmd_pos
+  gz_topic_name: /arm/joint_5/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /arm/joint_6/cmd_pos
+  gz_topic_name: /arm/joint_6/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+# 双指平行夹爪开合指令（单位：m，0.038=张开，0.012=夹紧）
+- ros_topic_name: /arm/finger_left/cmd_pos
+  gz_topic_name: /arm/finger_left/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /arm/finger_right/cmd_pos
+  gz_topic_name: /arm/finger_right/cmd_pos
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ

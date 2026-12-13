@@ -135,7 +135,7 @@ def test_quick_labeler_export_relative_dataset() -> None:
 
         yaml_p = export_train_val_dataset(raw_img, raw_lbl, out_ds, ["red_block", "blue_cylinder"])
         meta = yaml.safe_load(yaml_p.read_text(encoding="utf-8"))
-        assert meta["path"] == "."
+        assert "path" not in meta and meta["train"] == "images/train"
         assert len(list((out_ds / "images" / "train").glob("*.jpg"))) == 4
         assert len(list((out_ds / "images" / "val").glob("*.jpg"))) == 1
     print("[PASS] quick_labeler YOLO 坐标归一化、断点续标与相对路径 dataset.yaml 导出验证通过！")

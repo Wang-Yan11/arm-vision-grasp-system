@@ -1,0 +1,58 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.5
+      Cell Size: 0.1
+      Class: rviz_default_plugins/Grid
+      Color: 160; 160; 164
+      Enabled: true
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 12
+    - Alpha: 1
+      Class: rviz_default_plugins/RobotModel
+      Description Topic:
+        Value: /robot_description
+      Enabled: true
+      Name: RobotModel
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Frame Timeout: 15
+      Frames:
+        All Enabled: true
+      Marker Scale: 0.25
+      Name: TF
+      Show Axes: true
+      Show Names: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: LiveONNXDebugView
+      Topic:
+        Reliability Policy: Best Effort
+        Value: /vision/debug_image
+    - Class: rviz_default_plugins/Image
+      Enabled: false
+      Name: RawOverheadCamera
+      Topic:
+        Reliability Policy: Best Effort
+        Value: /camera/color/image_raw
+  Enabled: true
+  Global Options:
+    Background Color: 48; 56; 68
+    Fixed Frame: base_link
+    Frame Rate: 30
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 1.25
+      Focal Point:
+        X: 0.22
+        Y: 0.0
+        Z: 0.15
+      Pitch: 0.55
+      Yaw: 0.65

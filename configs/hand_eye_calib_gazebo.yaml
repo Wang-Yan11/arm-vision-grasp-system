@@ -1,0 +1,18 @@
+calib_version: 1.0.0
+mode: eye_to_hand_planar_homography
+unit: meters
+default_grasp_z_m: 0.028
+reprojection_metrics:
+  num_points: 9
+  mean_error_mm: 0.0
+  max_error_mm: 0.0
+homography_3x3:
+- - -2.7965548207750094e-14
+  - -0.00100134195700151
+  - 0.5103220604244216
+- - -0.0010013418541358972
+  - 9.619625967218213e-15
+  - 0.32042939332280046
+- - -9.608921633126593e-14
+  - -1.8535404763027836e-10
+  - 0.9999999999999999
