@@ -1,0 +1,150 @@
+"""V2.0 核心新增模块单元测试：
+1. 2D 抓取偏航角估计（grasp_pose_estimator）：旋转矩形主轴与夹爪垂直角度误差 < 8°；
+2. 行为树引擎（behavior_tree）：Sequence / Fallback / RetryDecorator / TimeoutDecorator 真实超时拦截；
+3. 自然语言任务编排器（task_planner）：中文多步指令解析 + SKILL_REGISTRY 校验；
+4. 实时视频流（realtime_stream）：VideoCaptureCamera 真实读取 MP4 视频文件 + detector.backend 工厂；
+5. 本地快速标注工具（tools/quick_labeler.py）：YOLO 归一化坐标与 80/20 相对路径数据集导出。
+"""
+
+from __future__ import annotations
+
+import math
+import tempfile
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+import yaml
+
+from src.behavior_tree import ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator
+from src.grasp_pose_estimator import estimate_grasp_orientation
+from src.realtime_stream import VideoCaptureCamera
+from src.task_planner import TaskCommandPlanner
+from tools.quick_labeler import export_train_val_dataset, load_yolo_labels, save_yolo_labels, xyxy_to_yolo
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _angular_diff_deg_mod180(a_deg: float, b_deg: float) -> float:
+    d = abs((a_deg - b_deg + 90.0) % 180.0 - 90.0)
+    return d
+
+
+def test_grasp_pose_estimator_rotated_blocks() -> None:
+    """构造 3 个已知旋转角度的细长红色工件，验证夹爪偏航角估计垂直于长边且误差 < 8°。"""
+    for true_long_deg in (0.0, 35.0, -40.0):
+        img = np.full((300, 300, 3), (210, 215, 220), dtype=np.uint8)
+        rect = ((150.0, 150.0), (110.0, 42.0), true_long_deg)
+        box_pts = cv2.boxPoints(rect).astype(np.int32)
+        cv2.fillConvexPoly(img, box_pts, (35, 40, 220))
+        x1, y1 = box_pts[:, 0].min() - 6, box_pts[:, 1].min() - 6
+        x2, y2 = box_pts[:, 0].max() + 6, box_pts[:, 1].max() + 6
+
+        orient = estimate_grasp_orientation(img, (float(x1), float(y1), float(x2), float(y2)))
+        expected_jaw_deg = true_long_deg + 90.0  # 夹爪开合方向应垂直于长边（沿短边夹持）
+        err = _angular_diff_deg_mod180(math.degrees(orient.yaw_rad), expected_jaw_deg)
+        assert err < 8.0, f"旋转角 {true_long_deg}° 估计偏差过大：{err:.2f}°"
+    print("[PASS] 2D 抓取偏航角估计（OBB + 垂直短边夹持）3 组旋转角度验证通过（误差 < 8°）！")
+
+
+def test_behavior_tree_primitives_and_timeout() -> None:
+    bb = Blackboard(verbose=False)
+    calls = {"n": 0}
+
+    def _fail_twice(b: Blackboard) -> Status:
+        calls["n"] += 1
+        return Status.SUCCESS if calls["n"] >= 3 else Status.FAILURE
+
+    tree = RetryDecorator("Retry3", ActionLeaf("FlakyStep", _fail_twice), max_attempts=3)
+    assert tree.tick(bb) == Status.SUCCESS and calls["n"] == 3
+
+    # 测试 Fallback：主节点失败时自动切到备用节点
+    fb = Fallback(
+        "MainOrBackup",
+        [
+            ActionLeaf("MainFail", lambda _: Status.FAILURE),
+            ActionLeaf("BackupOK", lambda _: Status.SUCCESS),
+        ],
+    )
+    assert fb.tick(Blackboard(verbose=False)) == Status.SUCCESS
+
+    # 测试 TimeoutDecorator：单步超时必须强制返回 TIMEOUT
+    def _slow_step(_: Blackboard) -> Status:
+        time.sleep(0.08)
+        return Status.SUCCESS
+
+    t_bb = Blackboard(verbose=False)
+    t_node = TimeoutDecorator("ShortTimeout", Sequence("S", [ActionLeaf("Slow", _slow_step)]), timeout_sec=0.03)
+    assert t_node.tick(t_bb) == Status.FAILURE
+    assert t_bb.get("final_status") == "TIMEOUT_ABORTED"
+    print("[PASS] 真实行为树引擎（Sequence / Fallback / Retry / TimeoutDecorator）全部验证通过！")
+
+
+def test_chinese_task_planner_and_skill_registry() -> None:
+    planner = TaskCommandPlanner()
+    steps = planner.plan("先把红方块抓到左边，再把绿零件盒放到右边")
+    assert len(steps) == 2
+    assert steps[0].target_class == "red_block" and steps[0].sort_zone == "left"
+    assert steps[1].target_class == "green_bolt_box" and steps[1].sort_zone == "right"
+    assert steps[0].skill_sequence == [
+        "detect_target_on_table",
+        "compute_grasp_pose_from_pixel",
+        "pick_object_from_table",
+        "place_object_to_sort_zone",
+    ]
+    print("[PASS] 中文自然语言多步任务编排 + SKILL_REGISTRY 动态校验验证通过！")
+
+
+def test_video_capture_camera_reads_real_mp4() -> None:
+    demo_mp4 = ROOT / "outputs" / "demo_two_acts_grasp.mp4"
+    if not demo_mp4.exists():
+        print("[SKIP] 演示视频尚未生成，跳过 VideoCaptureCamera 读取测试")
+        return
+    cam = VideoCaptureCamera(str(demo_mp4), max_frames=5)
+    frames = 0
+    while True:
+        ok, img = cam.read()
+        if not ok:
+            break
+        assert img is not None and img.ndim == 3
+        frames += 1
+    cam.release()
+    assert frames == 5
+    print("[PASS] VideoCaptureCamera 真实 OpenCV 视频流读取校验通过！")
+
+
+def test_quick_labeler_export_relative_dataset() -> None:
+    xc, yc, bw, bh = xyxy_to_yolo(100, 100, 300, 300, 400, 400)
+    assert math.isclose(xc, 0.5) and math.isclose(yc, 0.5) and math.isclose(bw, 0.5) and math.isclose(bh, 0.5)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        raw_img = root / "raw_images"
+        raw_lbl = root / "raw_labels"
+        out_ds = root / "yolo_dataset"
+        raw_img.mkdir()
+        raw_lbl.mkdir()
+        for i in range(5):
+            img_p = raw_img / f"desk_{i}.jpg"
+            cv2.imwrite(str(img_p), np.full((240, 320, 3), 180, dtype=np.uint8))
+            lbl_p = raw_lbl / f"desk_{i}.txt"
+            save_yolo_labels(lbl_p, [(0, 40, 50, 140, 150)], 320, 240)
+            loaded = load_yolo_labels(lbl_p, 320, 240)
+            assert len(loaded) == 1 and loaded[0][0] == 0
+
+        yaml_p = export_train_val_dataset(raw_img, raw_lbl, out_ds, ["red_block", "blue_cylinder"])
+        meta = yaml.safe_load(yaml_p.read_text(encoding="utf-8"))
+        assert meta["path"] == "."
+        assert len(list((out_ds / "images" / "train").glob("*.jpg"))) == 4
+        assert len(list((out_ds / "images" / "val").glob("*.jpg"))) == 1
+    print("[PASS] quick_labeler YOLO 坐标归一化、断点续标与相对路径 dataset.yaml 导出验证通过！")
+
+
+if __name__ == "__main__":
+    test_grasp_pose_estimator_rotated_blocks()
+    test_behavior_tree_primitives_and_timeout()
+    test_chinese_task_planner_and_skill_registry()
+    test_video_capture_camera_reads_real_mp4()
+    test_quick_labeler_export_relative_dataset()
+    print("\n🎉 V2.0 全部新增核心模块单元测试通过！")

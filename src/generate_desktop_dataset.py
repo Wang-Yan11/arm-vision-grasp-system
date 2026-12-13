@@ -206,7 +206,7 @@ def generate_dataset(
 
     yaml_path = root / "dataset.yaml"
     yaml_content = {
-        "path": str(root.resolve()),
+        "path": ".",
         "train": "images/train",
         "val": "images/val",
         "names": {i: name for i, name in enumerate(CLASS_NAMES)},

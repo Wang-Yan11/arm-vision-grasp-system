@@ -1,0 +1,6 @@
+# 模型训练、导出与可视化分析依赖（Windows / RTX GPU 开发主机安装）
+-r requirements.txt
+torch>=2.2.0
+ultralytics>=8.3.0
+onnx>=1.16.0
+matplotlib>=3.8.0

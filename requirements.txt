@@ -1,0 +1,6 @@
+# 核心运行依赖（纯轻量推理 / 运动学 / 行为树 / VMware ROS 2 Jazzy 通用，无需安装 PyTorch）
+numpy>=1.26.0
+opencv-python-headless>=4.9.0
+onnxruntime>=1.18.0
+PyYAML>=6.0.1
+scipy>=1.12.0

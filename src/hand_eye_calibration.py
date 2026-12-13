@@ -68,6 +68,15 @@ class PlanarHandEyeCalibrator:
         z = self.default_grasp_z_m if grasp_z_m is None else float(grasp_z_m)
         return float(mapped[0]), float(mapped[1]), z
 
+    def robot_to_pixel(self, x_m: float, y_m: float) -> tuple[float, float]:
+        """逆向换算：把机械臂底座平面坐标 (x, y) 投影回相机像素 (u, v)（用于可视化与仿真对齐）。"""
+        if self.H is None:
+            raise RuntimeError("尚未完成标定或加载标定文件，self.H 为空！")
+        H_inv = np.linalg.inv(self.H)
+        pt = np.array([[[float(x_m), float(y_m)]]], dtype=np.float64)
+        mapped = cv2.perspectiveTransform(pt, H_inv)[0, 0]
+        return float(mapped[0]), float(mapped[1])
+
     def save(self, yaml_path: str | Path, metrics: dict[str, float]) -> None:
         if self.H is None:
             raise RuntimeError("没有可保存的标定矩阵 H！")

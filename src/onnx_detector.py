@@ -193,3 +193,77 @@ class OnnxWorkpieceDetector:
             inference_ms=(t2 - t1) * 1000.0,
             postprocess_ms=(t3 - t2) * 1000.0,
         )
+
+
+class PyTorchWorkpieceDetector:
+    """基于 Ultralytics PyTorch 后端的桌面工件检测器（延迟导入 torch/ultralytics，不影响轻量部署）。"""
+
+    def __init__(
+        self,
+        pt_path: str | Path,
+        input_size: int = 640,
+        conf_thresh: float = 0.35,
+        iou_thresh: float = 0.65,
+    ) -> None:
+        self.pt_path = Path(pt_path)
+        if not self.pt_path.exists():
+            raise FileNotFoundError(f"找不到 PyTorch 权重文件：{self.pt_path}")
+        from ultralytics import YOLO
+
+        self.input_size = input_size
+        self.conf_thresh = conf_thresh
+        self.iou_thresh = iou_thresh
+        self.model = YOLO(str(self.pt_path))
+
+    def detect(self, frame_bgr: np.ndarray) -> FrameInferenceResult:
+        t0 = time.perf_counter()
+        res = self.model.predict(
+            frame_bgr,
+            imgsz=self.input_size,
+            conf=self.conf_thresh,
+            iou=self.iou_thresh,
+            verbose=False,
+        )[0]
+        t1 = time.perf_counter()
+
+        dets: list[Detection] = []
+        if res.boxes is not None and len(res.boxes) > 0:
+            xyxy = res.boxes.xyxy.cpu().numpy()
+            confs = res.boxes.conf.cpu().numpy()
+            clss = res.boxes.cls.cpu().numpy().astype(int)
+            for box, sc, cid in zip(xyxy, confs, clss):
+                x1, y1, x2, y2 = map(float, box)
+                u, v = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+                cname = CLASS_NAMES[int(cid)] if 0 <= int(cid) < len(CLASS_NAMES) else f"cls_{cid}"
+                dets.append(
+                    Detection(
+                        class_id=int(cid),
+                        class_name=cname,
+                        conf=float(sc),
+                        box_xyxy=(x1, y1, x2, y2),
+                        center_uv=(u, v),
+                    )
+                )
+        t2 = time.perf_counter()
+        speed = getattr(res, "speed", {}) or {}
+        pre_ms = float(speed.get("preprocess", 0.0))
+        inf_ms = float(speed.get("inference", (t1 - t0) * 1000.0))
+        post_ms = float(speed.get("postprocess", (t2 - t1) * 1000.0))
+        return FrameInferenceResult(detections=dets, preprocess_ms=pre_ms, inference_ms=inf_ms, postprocess_ms=post_ms)
+
+
+def create_detector_from_config(cfg: dict, project_root: Path) -> OnnxWorkpieceDetector | PyTorchWorkpieceDetector:
+    """根据 configs/sim_v1.yaml 的 detector.backend 字段创建对应推理引擎。"""
+    det_cfg = cfg["detector"]
+    backend = str(det_cfg.get("backend", "onnx")).lower()
+    weights_path = project_root / det_cfg["weights_path"]
+    input_size = int(det_cfg["input_size_px"])
+    conf_th = float(det_cfg["conf_threshold"])
+    iou_th = float(det_cfg["iou_threshold"])
+
+    if backend == "onnx":
+        return OnnxWorkpieceDetector(weights_path, input_size, conf_th, iou_th)
+    if backend == "pytorch":
+        pt_weights = weights_path.with_suffix(".pt") if weights_path.suffix == ".onnx" else weights_path
+        return PyTorchWorkpieceDetector(pt_weights, input_size, conf_th, iou_th)
+    raise ValueError(f"不支持的 detector.backend：{backend!r}（仅支持 'onnx' 或 'pytorch'）")

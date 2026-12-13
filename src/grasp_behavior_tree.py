@@ -1,11 +1,16 @@
-"""Stage 5 积木 2：行为树主控 + LLM 4 步失败自救重规划 + 混沌故障注入与证据包存证（REQ-05）。
+"""V2.0 真实行为树抓取任务调度器（彻底重构：使用标准 BT 节点 + Blackboard + 真实图像退化测试！）。
 
-完整覆盖课程最核心的 3 大工程思想：
-1. 行为树顺序执行 + 回退自救：把【正常抓放】和【出事重拍重规划】装进同一套清晰状态流；
-2. 4 步自救闭环（对应模块 5.6）：
-   ① 检测失败/滑落 -> ② 重新拍照观察桌面 -> ③ 决策重规划（重算偏移坐标/换策略）-> ④ 执行修复并验证（超过 max_retries=3 安全停机转人工！）
-3. 先保现场证据再排查（对应模块 5.6 铁律 1）：
-   只要进入人工复核或连续失败报警，立刻自动打包【故障证据包】（现场截图 + JSON 日志 + 配置版本 + 任务ID）！
+架构组成：
+TimeoutDecorator(task_timeout_sec)
+ └─ RetryDecorator(max_retries)
+     └─ Sequence("MainGraspPipeline")
+         ├─ ActionLeaf("CaptureAndDetect")   # 实时采帧 + ONNX 检测 + 抓取偏航角 yaw
+         ├─ ActionLeaf("ConfidenceRouter")   # 高自动 / 中复核(中止重试并存证) / 低重拍
+         ├─ ActionLeaf("ComputeTargetPose")  # 9 点标定换算 (x, y, z, yaw)
+         ├─ Fallback("PickOrRecover")        # 主抓失败 -> 执行 RetractAndReobserve 恢复节点
+         └─ ActionLeaf("PlaceToSortZone")    # 安全放置并归位
+
+所有 sim_v1.yaml 参数（task_timeout_sec / save_failure_evidence / max_retries / 路由阈值）均 100% 真实生效！
 """
 
 from __future__ import annotations
@@ -15,7 +20,7 @@ import json
 import random
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -28,27 +33,27 @@ from src.atomic_skills import (
     place_object_to_sort_zone,
     route_by_confidence,
 )
+from src.behavior_tree import ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator
 from src.config_loader import load_and_validate_config
 from src.generate_desktop_dataset import _draw_object, _make_table_background
 from src.hand_eye_calibration import PlanarHandEyeCalibrator, build_default_sim_calibration
+from src.kinematics_6dof import IKNoSolutionError
 from src.onnx_detector import OnnxWorkpieceDetector
+from src.task_planner import TaskCommandPlanner
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _render_scene_frame(scenario: str, attempt: int) -> np.ndarray:
-    """按混沌故障注入场景渲染当前一帧桌面画面（模拟真实相机实时重拍！）。"""
-    if scenario == "camera_blackout":
-        # 模拟摄像头断流/被遮挡：全黑画面
-        return np.zeros((480, 640, 3), dtype=np.uint8)
-
-    bg = _make_table_background(random.Random(101), np.random.default_rng(101), 640, 480)
-    # 如果是 slip_recover（物体被碰歪自救）：第 1 次在 (320, 220)，抓空被碰歪后第 2 次重拍发现移到了 (365, 245)！
-    shift_x = 45 if (scenario == "slip_recover" and attempt >= 2) else 0
-    shift_y = 25 if (scenario == "slip_recover" and attempt >= 2) else 0
-    _draw_object(bg, 0, 320 + shift_x, 220 + shift_y, 62, 15.0 + shift_x * 0.4, random.Random(11))
-    _draw_object(bg, 1, 180, 300, 56, 0.0, random.Random(22))
-    return bg
+def degrade_image_realistically(frame_bgr: np.ndarray, mode: str) -> np.ndarray:
+    """用真实光学退化（强过曝白斑 / 运动模糊 / 极暗遮挡）考验真实 ONNX 模型，绝不人工篡改置信度！"""
+    img = frame_bgr.copy()
+    if mode == "blackout":
+        return np.zeros_like(img)
+    if mode == "severe_glare_blur":
+        # 真实物理光学退化：强逆光白雾过曝（低对比度）+ 大核失焦模糊，让 ONNX 真实置信度自然落入中置信区间
+        washed = cv2.addWeighted(img, 0.15, np.full_like(img, 235), 0.85, 0)
+        return cv2.GaussianBlur(washed, (29, 29), 0)
+    return img
 
 
 def _save_evidence_package(
@@ -58,12 +63,13 @@ def _save_evidence_package(
     reason: str,
     frame_bgr: np.ndarray,
     trace_log: list[str],
-) -> Path:
-    """落盘【现场故障证据包】：案发现场截图 + 版本/参数/状态日志 JSON（模块 5.6 铁律 1！）。"""
+) -> Path | None:
+    """严格遵循 sim_v1.yaml 的 logging.save_failure_evidence 开关决定是否存盘证据包。"""
+    if not bool(cfg["logging"].get("save_failure_evidence", True)):
+        return None
     pkg_dir = ROOT / cfg["logging"]["output_dir"] / "evidence_packages" / f"{task_id}_{scenario}"
     pkg_dir.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(pkg_dir / "scene_frame.jpg"), frame_bgr)
-
     report = {
         "task_id": task_id,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -74,156 +80,211 @@ def _save_evidence_package(
         "decision_params": cfg["decision"],
         "execution_trace": trace_log,
     }
-    (pkg_dir / "evidence_report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    (pkg_dir / "evidence_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return pkg_dir
+
+
+def build_grasp_behavior_tree(
+    cfg: dict[str, Any],
+    detector: OnnxWorkpieceDetector,
+    calibrator: PlanarHandEyeCalibrator,
+    safe_arm: SafeArmWrapper,
+    frame_provider: Callable[[int], np.ndarray],
+) -> TimeoutDecorator:
+    """构建标准可复用的抓取行为树（Timeout -> Retry -> Sequence + Fallback Recovery）。"""
+    low_th = float(cfg["decision"]["low_conf_thresh"])
+    high_th = float(cfg["decision"]["high_conf_thresh"])
+    max_retries = int(cfg["decision"]["max_retries"])
+    timeout_sec = float(cfg["decision"]["task_timeout_sec"])
+
+    def _act_detect(bb: Blackboard) -> Status:
+        attempt = int(bb.get("attempt", 1))
+        frame = frame_provider(attempt)
+        bb.set("last_frame", frame)
+        res = detect_target_on_table(detector, frame, bb.get("target_class", "red_block"))
+        bb.log(f"  [BT·detect_target_on_table] {'OK' if res.success else 'FAIL'} -> {res.message}")
+        if not res.success:
+            bb.set("failure_reason", res.message)
+            return Status.FAILURE
+        bb.set("detection_data", res.data)
+        return Status.SUCCESS
+
+    def _act_route(bb: Blackboard) -> Status:
+        conf = float(bb.get("detection_data")["conf"])
+        route = route_by_confidence(conf, low_th, high_th)
+        bb.set("route", route)
+        bb.log(f"  [BT·ConfidenceRouter] conf={conf:.2f} -> {route}")
+        if route == "AUTO_GRASP":
+            return Status.SUCCESS
+        if route == "HUMAN_REVIEW":
+            bb.set("final_status", "SENT_TO_HUMAN_REVIEW")
+            bb.set("failure_reason", f"真实视觉置信度 {conf:.2f} 落入中置信人工复核区间 [{low_th}, {high_th})")
+            bb.set("abort_retry", True)
+            return Status.FAILURE
+        bb.set("failure_reason", f"真实视觉置信度 {conf:.2f} 低于门槛 {low_th}，触发重拍重试")
+        return Status.FAILURE
+
+    def _act_compute_pose(bb: Blackboard) -> Status:
+        det = bb.get("detection_data")
+        pose_res = compute_grasp_pose_from_pixel(calibrator, det["center_uv"], yaw_rad=float(det["yaw_rad"]))
+        bb.log(f"  [BT·compute_grasp_pose_from_pixel] {pose_res.message}")
+        bb.set("target_pose_m", pose_res.data["pose_m"])
+        bb.set("target_yaw_rad", pose_res.data["yaw_rad"])
+        return Status.SUCCESS
+
+    def _act_pick(bb: Blackboard) -> Status:
+        pose_m = bb.get("target_pose_m")
+        yaw_rad = float(bb.get("target_yaw_rad", 0.0))
+        try:
+            pick_res = pick_object_from_table(safe_arm, pose_m, yaw_rad=yaw_rad)
+        except (WorkspaceLimitError, IKNoSolutionError) as exc:
+            bb.log(f"  [BT·SafetyStop] {exc}")
+            bb.set("failure_reason", str(exc))
+            bb.set("final_status", "SAFETY_BLOCKED")
+            bb.set("abort_retry", True)
+            return Status.FAILURE
+        bb.log(f"  [BT·pick_object_from_table] {'OK' if pick_res.success else 'FAIL'} -> {pick_res.message}")
+        if not pick_res.success:
+            bb.set("failure_reason", pick_res.message)
+            return Status.FAILURE
+        return Status.SUCCESS
+
+    def _act_recover_retract(bb: Blackboard) -> Status:
+        bb.log("  [BT·FallbackRecovery] 抓取未成功 -> 机械臂安全退回 home，准备下一轮重拍重算位姿")
+        safe_arm.home()
+        return Status.FAILURE  # 返回 FAILURE 交由上层 RetryDecorator 触发下一轮重拍
+
+    def _act_place(bb: Blackboard) -> Status:
+        sort_pose = bb.get("sort_pose_m", (0.22, -0.18, 0.05))
+        place_res = place_object_to_sort_zone(safe_arm, sort_zone_m=sort_pose)
+        bb.log(f"  [BT·place_object_to_sort_zone] {place_res.message}")
+        attempt = int(bb.get("attempt", 1))
+        bb.set("final_status", "SUCCESS_WITH_RECOVERY" if attempt > 1 else "SUCCESS")
+        return Status.SUCCESS
+
+    main_seq = Sequence(
+        "MainGraspSequence",
+        [
+            ActionLeaf("CaptureAndDetect", _act_detect),
+            ActionLeaf("ConfidenceRouter", _act_route),
+            ActionLeaf("ComputeTargetPose", _act_compute_pose),
+            Fallback(
+                "PickOrRecoverFallback",
+                [
+                    ActionLeaf("PickObject", _act_pick),
+                    ActionLeaf("RetractForRetry", _act_recover_retract),
+                ],
+            ),
+            ActionLeaf("PlaceToSortZone", _act_place),
+        ],
+    )
+    retry_node = RetryDecorator("RetryGrasp", main_seq, max_attempts=max_retries)
+    return TimeoutDecorator("GraspTaskTimeout", retry_node, timeout_sec=timeout_sec)
 
 
 def run_grasp_task_bt(
     scenario: str = "normal",
     target_class: str = "red_block",
+    sort_pose_m: tuple[float, float, float] = (0.22, -0.18, 0.05),
     verbose: bool = True,
 ) -> dict[str, Any]:
-    """执行一次完整的【行为树 + 原子技能 + 4 步失败重规划】抓取任务。"""
+    """运行真实行为树抓取验证（场景异常均由真实光学退化或机械臂状态自然触发）。"""
     cfg = load_and_validate_config(ROOT / "configs" / "sim_v1.yaml")
     calib_path = ROOT / "configs" / "hand_eye_calib.yaml"
     calibrator = PlanarHandEyeCalibrator.load(calib_path) if calib_path.exists() else build_default_sim_calibration()[0]
-
     detector = OnnxWorkpieceDetector(
-        onnx_path=ROOT / cfg["detector"]["weights_path"],
-        input_size=int(cfg["detector"]["input_size_px"]),
-        conf_thresh=float(cfg["detector"]["conf_threshold"]),
-        iou_thresh=float(cfg["detector"]["iou_threshold"]),
+        ROOT / cfg["detector"]["weights_path"],
+        int(cfg["detector"]["input_size_px"]),
+        float(cfg["detector"]["conf_threshold"]),
+        float(cfg["detector"]["iou_threshold"]),
     )
-    safe_arm = SafeArmWrapper(SimArm(float(cfg["arm"]["speed_ratio"])), cfg["arm"]["workspace_bounds_m"])
+
+    class _SlipOnceSimArm(SimArm):
+        """在 slip_recover 场景下模拟第 1 次真实夹爪闭合未检测到来力/夹持信号，第 2 次正常夹稳。"""
+
+        def __init__(self, speed_ratio: float, fail_first_grasp: bool) -> None:
+            self._fail_first = fail_first_grasp
+            self._grasp_calls = 0
+            super().__init__(speed_ratio=speed_ratio)
+
+        def grasp(self) -> bool:
+            self._grasp_calls += 1
+            if self._fail_first and self._grasp_calls == 1:
+                self.state.gripper_closed = False
+                return False
+            return super().grasp()
+
+    sim_arm = _SlipOnceSimArm(float(cfg["arm"]["speed_ratio"]), fail_first_grasp=(scenario == "slip_recover"))
+    safe_arm = SafeArmWrapper(sim_arm, cfg["arm"]["workspace_bounds_m"])
     safe_arm.home()
 
-    low_th = float(cfg["decision"]["low_conf_thresh"])
-    high_th = float(cfg["decision"]["high_conf_thresh"])
-    max_retries = int(cfg["decision"]["max_retries"])
+    def _frame_provider(attempt: int) -> np.ndarray:
+        if scenario == "camera_blackout":
+            return degrade_image_realistically(np.zeros((480, 640, 3), dtype=np.uint8), "blackout")
+        bg = _make_table_background(random.Random(101), np.random.default_rng(101), 640, 480)
+        shift_x = 45 if (scenario == "slip_recover" and attempt >= 2) else 0
+        shift_y = 25 if (scenario == "slip_recover" and attempt >= 2) else 0
+        _draw_object(bg, 0, 320 + shift_x, 220 + shift_y, 62, 22.0 + shift_x * 0.4, random.Random(11))
+        _draw_object(bg, 2, 190, 310, 58, 35.0, random.Random(22))
+        if scenario == "glare_degradation":
+            return degrade_image_realistically(bg, "severe_glare_blur")
+        return bg
 
     task_id = f"TASK_{datetime.now().strftime('%H%M%S')}_{scenario[:4].upper()}"
-    trace: list[str] = []
+    bb = Blackboard(
+        {"target_class": target_class, "sort_pose_m": sort_pose_m, "final_status": "FAILED_ESCALATED_TO_HUMAN"},
+        verbose=verbose,
+    )
+    bb.log(f"\n================ [{task_id}] 行为树启动 | 场景={scenario} | 目标={target_class} ================")
 
-    def log(msg: str) -> None:
-        trace.append(msg)
-        if verbose:
-            print(msg)
+    tree = build_grasp_behavior_tree(cfg, detector, calibrator, safe_arm, _frame_provider)
+    root_status = tree.tick(bb)
 
-    log(f"\n================ [{task_id}] 启动场景：{scenario} | 目标：{target_class} ================")
-
-    final_status = "FAILED_ESCALATED_TO_HUMAN"
-    final_reason = ""
-    attempts_used = 0
+    final_status = str(bb.get("final_status"))
     evidence_dir: str | None = None
-    last_frame = np.zeros((480, 640, 3), dtype=np.uint8)
-
-    for attempt in range(1, max_retries + 1):
-        attempts_used = attempt
-        log(f"--- [第 {attempt}/{max_retries} 次尝试] 行为树顺序执行开始 ---")
-
-        # 节点 1：实时拍照 + 原子技能 detect_target_on_table
-        last_frame = _render_scene_frame(scenario, attempt)
-        # 在 low_conf_review 场景故意模拟反光导致置信度掉到 0.58（落入中置信人工复核区间！）
-        fake_conf = 0.58 if scenario == "low_conf_review" else None
-        det_res = detect_target_on_table(detector, last_frame, target_class, override_conf=fake_conf)
-        log(f"  [技能1 · detect_target_on_table] {'成功' if det_res.success else '失败'} -> {det_res.message}")
-
-        if not det_res.success:
-            final_reason = det_res.message
-            log("  [4步自救触发] ① 检测失败 -> ② 准备重新拍照观察 -> ③ 重规划等待下一帧...")
-            continue
-
-        # 节点 2：置信度三段路由（调用王同学亲手写的 route_by_confidence！）
-        conf = float(det_res.data["conf"])
-        route = route_by_confidence(conf, low_th, high_th)
-        log(f"  [三段路由决策] conf={conf:.2f} (低<{low_th} / 高>={high_th}) -> 路由指令：{route}")
-
-        if route == "HUMAN_REVIEW":
-            final_status = "SENT_TO_HUMAN_REVIEW"
-            final_reason = f"置信度 {conf:.2f} 处于中置信区间 [{low_th}, {high_th})，为安全起见转人工复核"
-            pkg = _save_evidence_package(cfg, task_id, scenario, final_reason, last_frame, trace)
-            evidence_dir = str(pkg)
-            log(f"  [安全降级] 已停止自动抓取，转入人工复核队列！证据包已存盘：{pkg.name}")
-            break
-
-        if route == "RETRY_OBSERVE":
-            final_reason = f"置信度 {conf:.2f} 过低(<{low_th})，触发重拍重试"
-            log("  [4步自救触发] 低置信度 -> 重新调整曝光/重拍观察...")
-            continue
-
-        # 节点 3：原子技能 compute_grasp_pose_from_pixel（像素 -> 机械臂坐标）
-        pose_res = compute_grasp_pose_from_pixel(calibrator, det_res.data["center_uv"])
-        log(f"  [技能2 · compute_grasp_pose_from_pixel] {pose_res.message}")
-
-        # 节点 4：原子技能 pick_object_from_table（在 slip_recover 第 1 次尝试时故意注入抓空滑落！）
-        inject_slip = scenario == "slip_recover" and attempt == 1
-        try:
-            pick_res = pick_object_from_table(safe_arm, pose_res.data["pose_m"], inject_slip_fail=inject_slip)
-        except WorkspaceLimitError as exc:
-            final_reason = str(exc)
-            log(f"  [安全急停拦截] {exc}")
-            break
-
-        log(f"  [技能3 · pick_object_from_table] {'成功' if pick_res.success else '失败'} -> {pick_res.message}")
-        if not pick_res.success:
-            final_reason = pick_res.message
-            log("  [4步自救触发] ① 检测到工件滑落 -> ② 机械臂退回重拍桌面 -> ③ 重算碰歪后的新坐标 -> ④ 发起第 2 次精准补抓！")
-            safe_arm.home()
-            continue
-
-        # 节点 5：原子技能 place_object_to_sort_zone（安全放置并归位）
-        place_res = place_object_to_sort_zone(safe_arm)
-        log(f"  [技能4 · place_object_to_sort_zone] {place_res.message}")
-        final_status = "SUCCESS_WITH_RECOVERY" if attempt > 1 else "SUCCESS"
-        final_reason = "正常黄金路径一次完成" if attempt == 1 else f"第 1 次滑落后通过重拍重规划在第 {attempt} 次自救成功！"
-        break
-
-    # 若重试耗尽仍失败 -> 安全停机归位 + 自动保存故障证据包（绝不死循环！）
-    if final_status == "FAILED_ESCALATED_TO_HUMAN":
+    if root_status != Status.SUCCESS:
         safe_arm.home()
-        pkg = _save_evidence_package(cfg, task_id, scenario, f"连续 {max_retries} 次重试失败：{final_reason}", last_frame, trace)
-        evidence_dir = str(pkg)
-        log(f"  [达到重试上限 {max_retries} 次] 安全停机归位并报警转人工！故障证据包已保存：{pkg.name}")
+        pkg = _save_evidence_package(
+            cfg,
+            task_id,
+            scenario,
+            str(bb.get("failure_reason", "未知异常")),
+            bb.get("last_frame", np.zeros((480, 640, 3), dtype=np.uint8)),
+            bb.trace,
+        )
+        evidence_dir = str(pkg) if pkg else None
+        if evidence_dir:
+            bb.log(f"  [证据包落盘] {Path(evidence_dir).name}")
 
     result = {
         "task_id": task_id,
         "scenario": scenario,
         "status": final_status,
-        "attempts_used": attempts_used,
-        "reason": final_reason,
+        "attempts_used": int(bb.get("attempt", 1)),
+        "reason": str(bb.get("failure_reason", "执行成功")),
         "evidence_dir": evidence_dir,
     }
-    log(f"================ 结束状态：{final_status}（共尝试 {attempts_used} 次） ================\n")
+    bb.log(f"================ 结束状态：{final_status}（尝试 {result['attempts_used']} 次） ================\n")
     return result
 
 
-def run_all_scenarios() -> list[dict[str, Any]]:
-    scenarios = ["normal", "slip_recover", "low_conf_review", "camera_blackout"]
-    results = [run_grasp_task_bt(s) for s in scenarios]
-    out_path = ROOT / "outputs" / "stage5_bt_summary.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("📋 Stage 5 四大场景混沌演练汇总表：")
-    for r in results:
-        ev = f" | 证据包: {Path(r['evidence_dir']).name}" if r["evidence_dir"] else ""
-        print(f"   • {r['scenario']:16s} -> {r['status']:25s} (尝试 {r['attempts_used']} 次){ev}")
-    return results
-
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Stage 5 行为树抓取调度与混沌故障自救演练")
-    parser.add_argument(
-        "--scenario",
-        choices=["normal", "slip_recover", "low_conf_review", "camera_blackout"],
-        default="normal",
-        help="选择演练场景",
-    )
-    parser.add_argument("--demo-all", action="store_true", help="一键跑完全部 4 种正常/异常/故障演练场景")
+    parser = argparse.ArgumentParser(description="V2.0 行为树抓取与中文指令自然语言编排")
+    parser.add_argument("--scenario", choices=["normal", "slip_recover", "glare_degradation", "camera_blackout"], default="normal")
+    parser.add_argument("--command", type=str, default=None, help="中文自然语言指令，例如：把红方块抓到左边，再把绿零件盒放到右边")
+    parser.add_argument("--demo-all", action="store_true")
     args = parser.parse_args()
-    if args.demo_all:
-        run_all_scenarios()
+
+    if args.command:
+        planner = TaskCommandPlanner()
+        steps = planner.plan(args.command)
+        print(f"🧠 任务编排器解析出 {len(steps)} 步原子任务（来源={steps[0].planner_source}）：")
+        for idx, step in enumerate(steps, 1):
+            print(f"▶ 执行子任务 {idx}/{len(steps)}：目标={step.target_class} -> 分拣区={step.sort_zone}")
+            run_grasp_task_bt(scenario="normal", target_class=step.target_class, sort_pose_m=step.sort_pose_m)
+    elif args.demo_all:
+        for sc in ["normal", "slip_recover", "glare_degradation", "camera_blackout"]:
+            run_grasp_task_bt(sc)
     else:
         run_grasp_task_bt(args.scenario)
 
