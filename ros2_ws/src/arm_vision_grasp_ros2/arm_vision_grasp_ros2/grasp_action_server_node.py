@@ -65,6 +65,7 @@ class GraspActionServerNode(Node):
         self.approach_z_m = float(self.get_parameter("approach_z_m").value)
 
         from src.atomic_skills import route_by_confidence
+        from src.behavior_tree import ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator
         from src.config_loader import load_and_validate_config
         from src.kinematics_6dof import IKNoSolutionError, Kinematics6DOF, generate_quintic_trajectory
         from src.task_planner import SORT_ZONES_M
@@ -72,6 +73,7 @@ class GraspActionServerNode(Node):
         self._cfg = load_and_validate_config(root / "configs" / "sim_v1.yaml")
         self._bounds = self._cfg["arm"]["workspace_bounds_m"]
         self._route_fn = route_by_confidence
+        self._bt_classes = (ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator)
         self._ik_err_cls = IKNoSolutionError
         self._quintic_fn = generate_quintic_trajectory
         self._sort_zones = SORT_ZONES_M
@@ -281,138 +283,187 @@ class GraspActionServerNode(Node):
         return -1.0
 
     def _execute_pick_and_place(self, goal_handle) -> PickAndPlace.Result:
+        """通过主工程标准行为树引擎 (Timeout -> Retry -> Sequence + Fallback) 执行 Gazebo 3D 抓取。"""
+        ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator = self._bt_classes
         target_class = goal_handle.request.target_class or "red_block"
         sort_zone = goal_handle.request.sort_zone or "left"
         sort_x, sort_y, _ = self._sort_zones.get(sort_zone, self._sort_zones["left"])
+        # Gazebo 物理抓取按单次最多 ~20s 乘以重试次数计算任务总超时
+        task_timeout_s = max(float(self._cfg["decision"]["task_timeout_sec"]) * self.max_retries, 45.0)
 
-        result = PickAndPlace.Result()
-        result.success = False
-        result.lifted_height_m = 0.0
-        result.attempts_used = 0
+        bb = Blackboard(
+            {
+                "target_class": target_class,
+                "sort_zone": sort_zone,
+                "final_status": "FAILED_ESCALATED_TO_HUMAN",
+                "lifted_height_m": 0.0,
+                "message": f"已重试 {self.max_retries} 次仍未稳固抓起 {target_class}，机械臂已安全归位！",
+            },
+            verbose=False,
+        )
+
+        def _check_cancel() -> bool:
+            if goal_handle.is_cancel_requested:
+                bb.set("final_status", "CANCELED")
+                bb.set("message", "用户主动取消抓取任务")
+                bb.set("abort_retry", True)
+                return True
+            return False
+
+        def _act_home_and_detect(b: Any) -> Any:
+            if _check_cancel():
+                return Status.FAILURE
+            attempt = int(b.get("attempt", 1))
+            self._publish_feedback(goal_handle, "DETECTING", 10.0, f"第 {attempt}/{self.max_retries} 次尝试：归位观察桌面 {target_class}")
+            self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.25)
+            _, msg = self._move_smooth_to(*HOME_POSE, duration_s=0.9, goal_handle=goal_handle)
+            if msg == "CANCELED":
+                b.set("final_status", "CANCELED")
+                b.set("message", "归位阶段任务已取消")
+                b.set("abort_retry", True)
+                return Status.FAILURE
+            det = self._query_target(target_class, wait_sec=2.5)
+            if det is None:
+                self._publish_feedback(goal_handle, "RECOVERING", 20.0, f"未在相机画面中发现 {target_class}，准备重试")
+                return Status.FAILURE
+            b.set("det", det)
+            return Status.SUCCESS
+
+        def _act_route(b: Any) -> Any:
+            conf = float(b.get("det")["conf"])
+            route = self._route_fn(conf, self.low_th, self.high_th)
+            if route == "AUTO_GRASP":
+                return Status.SUCCESS
+            if route == "HUMAN_REVIEW":
+                b.set("final_status", "SENT_TO_HUMAN_REVIEW")
+                b.set("message", f"置信度 {conf:.2f} 落入中置信复核区间 [{self.low_th}, {self.high_th})，停止盲抓转人工！")
+                b.set("abort_retry", True)
+                return Status.FAILURE
+            self._publish_feedback(goal_handle, "RECOVERING", 22.0, f"置信度 {conf:.2f} 过低，触发重拍重试")
+            return Status.FAILURE
+
+        def _act_pick_and_verify(b: Any) -> Any:
+            det = b.get("det")
+            tx, ty, _ = det["pose_m"]
+            yaw_rad = float(det.get("yaw_rad", 0.0))
+            conf = float(det["conf"])
+
+            self._publish_feedback(
+                goal_handle,
+                "APPROACHING",
+                35.0,
+                f"锁定 {target_class} (conf={conf:.2f}) @ ({tx:.3f}, {ty:+.3f}), yaw={math.degrees(yaw_rad):+.1f}°",
+            )
+            ok, msg = self._move_smooth_to(tx, ty, self.approach_z_m, yaw_rad, duration_s=1.3, goal_handle=goal_handle)
+            if not ok:
+                b.set("final_status", "CANCELED" if msg == "CANCELED" else "SAFETY_BLOCKED")
+                b.set("message", msg)
+                b.set("abort_retry", True)
+                return Status.FAILURE
+
+            self._publish_feedback(goal_handle, "GRASPING", 55.0, f"缓降至 Z={self.grasp_z_m:.3f}m 并闭合夹爪")
+            ok, msg = self._move_smooth_to(tx, ty, self.grasp_z_m, yaw_rad, duration_s=1.0, goal_handle=goal_handle)
+            if not ok:
+                b.set("final_status", "CANCELED" if msg == "CANCELED" else "SAFETY_BLOCKED")
+                b.set("message", msg)
+                b.set("abort_retry", True)
+                return Status.FAILURE
+            self._set_gripper(GRIPPER_CLOSED_M, settle_sec=0.65)
+
+            self._publish_feedback(goal_handle, "LIFTING", 72.0, "垂直抬升并检验物理夹持高度")
+            ok, msg = self._move_smooth_to(tx, ty, self.approach_z_m, yaw_rad, duration_s=1.1, goal_handle=goal_handle)
+            if not ok:
+                self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.2)
+                b.set("final_status", "CANCELED")
+                b.set("message", "抬升阶段任务已取消")
+                b.set("abort_retry", True)
+                return Status.FAILURE
+
+            lifted_z = self._read_object_height(target_class)
+            b.set("lifted_height_m", float(max(0.0, lifted_z)))
+            if lifted_z >= 0.0 and lifted_z < 0.080:
+                self._publish_feedback(
+                    goal_handle,
+                    "RECOVERING",
+                    40.0,
+                    f"物理校验发现工件高度 z={lifted_z:.3f}m < 0.080m（滑落/抓空），触发行为树 Fallback 自救！",
+                )
+                return Status.FAILURE
+            return Status.SUCCESS
+
+        def _act_fallback_release(b: Any) -> Any:
+            if not b.get("abort_retry", False):
+                self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.25)
+            return Status.FAILURE  # 交由外层 RetryDecorator 触发下一轮重拍重抓
+
+        def _act_place_and_home(b: Any) -> Any:
+            slot_idx = self._zone_place_count.get(sort_zone, 0) % 3
+            dx_slot = (0.0, -0.055, 0.055)[slot_idx]
+            px_drop = max(0.14, min(0.36, sort_x + dx_slot))
+            place_z_m = max(0.024, self.grasp_z_m + 0.004)
+            self._publish_feedback(goal_handle, "PLACING", 86.0, f"运送至 {sort_zone} 分拣区 ({px_drop:.2f}, {sort_y:+.2f}) 轻放")
+            self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=1.3, goal_handle=goal_handle)
+            self._move_smooth_to(px_drop, sort_y, place_z_m, 0.0, duration_s=1.1, goal_handle=goal_handle)
+            self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.45)
+            self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=0.8, goal_handle=goal_handle)
+            self._zone_place_count[sort_zone] = self._zone_place_count.get(sort_zone, 0) + 1
+
+            self._publish_feedback(goal_handle, "HOMING", 96.0, "放置完成，返回安全 Home 位姿")
+            self._move_smooth_to(*HOME_POSE, duration_s=1.0, goal_handle=goal_handle)
+
+            attempt = int(b.get("attempt", 1))
+            b.set("final_status", "SUCCESS_WITH_RECOVERY" if attempt > 1 else "SUCCESS")
+            b.set(
+                "message",
+                f"Gazebo 3D 抓取分拣完成！目标={target_class} -> {sort_zone} | "
+                f"实测抬升高度={float(b.get('lifted_height_m', 0.0)):.3f}m | 尝试 {attempt} 次",
+            )
+            return Status.SUCCESS
+
+        bt_root = TimeoutDecorator(
+            "GazeboGraspTimeout",
+            RetryDecorator(
+                "GazeboGraspRetry",
+                Sequence(
+                    "GazeboMainGraspSeq",
+                    [
+                        ActionLeaf("HomeAndDetect", _act_home_and_detect),
+                        ActionLeaf("ConfidenceRouter", _act_route),
+                        Fallback(
+                            "PickOrFallbackRelease",
+                            [
+                                ActionLeaf("PickAndVerifyHeight", _act_pick_and_verify),
+                                ActionLeaf("ReleaseForRetry", _act_fallback_release),
+                            ],
+                        ),
+                        ActionLeaf("PlaceAndHome", _act_place_and_home),
+                    ],
+                ),
+                max_attempts=self.max_retries,
+            ),
+            timeout_sec=task_timeout_s,
+        )
 
         self._action_busy = True
         try:
-            for attempt in range(1, self.max_retries + 1):
-                result.attempts_used = attempt
-                if goal_handle.is_cancel_requested:
-                    goal_handle.canceled()
-                    result.status_code = "CANCELED"
-                    result.message = "用户主动取消抓取任务"
-                    return result
+            root_status = bt_root.tick(bb)
+            result = PickAndPlace.Result()
+            result.success = root_status == Status.SUCCESS
+            result.status_code = str(bb.get("final_status"))
+            result.message = str(bb.get("message"))
+            result.lifted_height_m = float(bb.get("lifted_height_m", 0.0))
+            result.attempts_used = int(bb.get("attempt", 1))
 
-                # 1. 先退回 Home 张开夹爪，确保俯拍相机视野无机械臂遮挡！
-                self._publish_feedback(goal_handle, "DETECTING", 10.0, f"第 {attempt}/{self.max_retries} 次尝试：归位观察桌面 {target_class}")
-                self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.25)
-                ok, msg = self._move_smooth_to(*HOME_POSE, duration_s=0.9, goal_handle=goal_handle)
-                if msg == "CANCELED":
-                    goal_handle.canceled()
-                    result.status_code = "CANCELED"
-                    result.message = "归位阶段任务已取消"
-                    return result
-
-                det = self._query_target(target_class, wait_sec=2.5)
-                if det is None:
-                    self._publish_feedback(goal_handle, "RECOVERING", 20.0, f"未在相机画面中发现 {target_class}，准备重试")
-                    continue
-
-                conf = float(det["conf"])
-                route = self._route_fn(conf, self.low_th, self.high_th)
-                if route == "HUMAN_REVIEW":
-                    result.status_code = "SENT_TO_HUMAN_REVIEW"
-                    result.message = f"置信度 {conf:.2f} 落入中置信复核区间 [{self.low_th}, {self.high_th})，停止盲抓转人工！"
-                    goal_handle.abort()
-                    return result
-                if route == "RETRY_OBSERVE":
-                    self._publish_feedback(goal_handle, "RECOVERING", 22.0, f"置信度 {conf:.2f} 过低，触发重拍重试")
-                    continue
-
-                tx, ty, _ = det["pose_m"]
-                yaw_rad = float(det.get("yaw_rad", 0.0))
-
-                # 2. 预备位对准 (tx, ty, approach_z, yaw)
-                self._publish_feedback(
-                    goal_handle,
-                    "APPROACHING",
-                    35.0,
-                    f"锁定 {target_class} (conf={conf:.2f}) @ ({tx:.3f}, {ty:+.3f}), yaw={math.degrees(yaw_rad):+.1f}°",
-                )
-                ok, msg = self._move_smooth_to(tx, ty, self.approach_z_m, yaw_rad, duration_s=1.3, goal_handle=goal_handle)
-                if not ok:
-                    result.status_code = "CANCELED" if msg == "CANCELED" else "SAFETY_BLOCKED"
-                    result.message = msg
-                    if msg == "CANCELED":
-                        goal_handle.canceled()
-                    else:
-                        goal_handle.abort()
-                    return result
-
-                # 3. 垂直缓降下探抓取高度并闭合双指夹爪
-                self._publish_feedback(goal_handle, "GRASPING", 55.0, f"缓降至 Z={self.grasp_z_m:.3f}m 并闭合夹爪")
-                ok, msg = self._move_smooth_to(tx, ty, self.grasp_z_m, yaw_rad, duration_s=1.0, goal_handle=goal_handle)
-                if not ok:
-                    result.status_code = "CANCELED" if msg == "CANCELED" else "SAFETY_BLOCKED"
-                    result.message = msg
-                    if msg == "CANCELED":
-                        goal_handle.canceled()
-                    else:
-                        goal_handle.abort()
-                    return result
-                self._set_gripper(GRIPPER_CLOSED_M, settle_sec=0.65)
-
-                # 4. 抬升并用 Gazebo 真实 3D 物理高度检验是否抓稳！
-                self._publish_feedback(goal_handle, "LIFTING", 72.0, "垂直抬升并检验物理夹持高度")
-                ok, msg = self._move_smooth_to(tx, ty, self.approach_z_m, yaw_rad, duration_s=1.1, goal_handle=goal_handle)
-                if not ok:
-                    self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.2)
-                    goal_handle.canceled()
-                    result.status_code = "CANCELED"
-                    result.message = "抬升阶段任务已取消"
-                    return result
-
-                lifted_z = self._read_object_height(target_class)
-                result.lifted_height_m = float(max(0.0, lifted_z))
-                if lifted_z >= 0.0 and lifted_z < 0.080:
-                    self._publish_feedback(
-                        goal_handle,
-                        "RECOVERING",
-                        40.0,
-                        f"物理校验发现工件高度 z={lifted_z:.3f}m < 0.080m（滑落/抓空），触发重拍自救！",
-                    )
-                    self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.25)
-                    continue
-
-                # 5. 平移至分拣区上方 -> 轻放到贴近桌面高度 (0.026m) 松爪 -> 垂直抬起归位
-                # 同一分拣区连续放多个物体时微调前后偏移，避免第 2 个砸在第 1 个身上
-                slot_idx = self._zone_place_count.get(sort_zone, 0) % 3
-                dx_slot = (0.0, -0.055, 0.055)[slot_idx]
-                px_drop = max(0.14, min(0.36, sort_x + dx_slot))
-                place_z_m = max(0.024, self.grasp_z_m + 0.004)
-                self._publish_feedback(goal_handle, "PLACING", 86.0, f"运送至 {sort_zone} 分拣区 ({px_drop:.2f}, {sort_y:+.2f}) 轻放")
-                self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=1.3, goal_handle=goal_handle)
-                self._move_smooth_to(px_drop, sort_y, place_z_m, 0.0, duration_s=1.1, goal_handle=goal_handle)
-                self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.45)
-                self._move_smooth_to(px_drop, sort_y, self.approach_z_m, 0.0, duration_s=0.8, goal_handle=goal_handle)
-                self._zone_place_count[sort_zone] = self._zone_place_count.get(sort_zone, 0) + 1
-
-                self._publish_feedback(goal_handle, "HOMING", 96.0, "放置完成，返回安全 Home 位姿")
-                self._move_smooth_to(*HOME_POSE, duration_s=1.0, goal_handle=goal_handle)
-
-                result.success = True
-                result.status_code = "SUCCESS_WITH_RECOVERY" if attempt > 1 else "SUCCESS"
-                result.message = (
-                    f"Gazebo 3D 抓取分拣完成！目标={target_class} -> {sort_zone} | "
-                    f"实测抬升高度={result.lifted_height_m:.3f}m | 尝试 {attempt} 次"
-                )
+            if root_status == Status.SUCCESS:
                 goal_handle.succeed()
                 self._publish_feedback(goal_handle, "DONE", 100.0, result.message)
-                return result
-
-            # 达到最大重试上限仍未成功
-            self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.2)
-            self._move_smooth_to(*HOME_POSE, duration_s=0.9)
-            result.status_code = "FAILED_ESCALATED_TO_HUMAN"
-            result.message = f"已重试 {self.max_retries} 次仍未稳固抓起 {target_class}，机械臂已安全归位！"
-            goal_handle.abort()
+            else:
+                self._set_gripper(GRIPPER_OPEN_M, settle_sec=0.2)
+                self._move_smooth_to(*HOME_POSE, duration_s=0.9)
+                if result.status_code == "CANCELED":
+                    goal_handle.canceled()
+                else:
+                    goal_handle.abort()
             return result
         finally:
             self._action_busy = False

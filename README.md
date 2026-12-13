@@ -125,17 +125,19 @@ python tools/live_real_desk_demo.py --source 0
 
 ### B. Ubuntu 24.04（ROS 2 Jazzy + Gazebo Harmonic）3D 物理仿真与操控
 ```bash
-# 终端 1：编译并一键启动 Gazebo 3D 六轴机械臂（含实拍原木桌面与随机 3D 工件）
+# 终端 1：编译并一键启动 Gazebo 3D 六轴机械臂
+#   默认 scene_mode:=real_desk（真实木纹桌面 + 茶包/耳机盒/喷雾瓶/遥控器 + real_desk_best.onnx）
+#   若要复现标准彩色块 12 轮物理 Benchmark，请传 scene_mode:=sim
 PROJ=/mnt/hgfs/gupao/arm_vision_grasp_system
 mkdir -p ~/arm_build && cd ~/arm_build
 source /opt/ros/jazzy/setup.bash
 colcon build --base-paths "$PROJ/ros2_ws/src"
 source ~/arm_build/install/setup.bash
-ros2 launch arm_vision_grasp_ros2 gazebo_grasp_sim.launch.py project_root:="$PROJ"
+ros2 launch arm_vision_grasp_ros2 gazebo_grasp_sim.launch.py project_root:="$PROJ" scene_mode:=real_desk
 
-# 终端 2：任选操控方式或运行物理 Benchmark
+# 终端 2：任选操控方式或运行物理 Benchmark（--mode 需与终端 1 的 scene_mode 保持一致）
 source /opt/ros/jazzy/setup.bash && source ~/arm_build/install/setup.bash
 ros2 run arm_vision_grasp_ros2 nl_command_node --ros-args -p project_root:="$PROJ"
 # 或键盘实时点动：ros2 run arm_vision_grasp_ros2 keyboard_arm_teleop_node
-# 或 12 轮随机 3D 物理评测：ros2 run arm_vision_grasp_ros2 gazebo_physics_benchmark --episodes 12 --project-root "$PROJ"
+# 或 12 轮随机 3D 物理评测：ros2 run arm_vision_grasp_ros2 gazebo_physics_benchmark --mode sim --episodes 12 --project-root "$PROJ"
 ```

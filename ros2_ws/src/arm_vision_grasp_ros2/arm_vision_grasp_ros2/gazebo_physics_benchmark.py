@@ -26,18 +26,21 @@ from arm_vision_grasp_interfaces.action import PickAndPlace
 
 from .path_utils import ensure_project_on_path
 
-OBJECTS = ("red_block", "blue_cylinder", "green_bolt_box", "yellow_cap")
+SIM_OBJECTS = ("red_block", "blue_cylinder", "green_bolt_box", "yellow_cap")
+REAL_DESK_OBJECTS = ("tea_pack", "earbud_case", "spray_bottle", "remote_control")
 SORT_ZONES_XY = {"left": (0.22, -0.18), "right": (0.22, 0.18)}
 
 
 class GazeboPhysicsBenchmarkNode(Node):
-    def __init__(self, project_root: str) -> None:
+    def __init__(self, project_root: str, mode: str = "sim") -> None:
         super().__init__("gazebo_physics_benchmark_node")
         self.root = ensure_project_on_path(project_root)
+        self.mode = mode
+        self.objects = REAL_DESK_OBJECTS if mode == "real_desk" else SIM_OBJECTS
         self.client = ActionClient(self, PickAndPlace, "/grasp/pick_and_place")
         self.poses: dict[str, tuple[float, float, float]] = {}
 
-        for name in OBJECTS:
+        for name in self.objects:
             self.create_subscription(
                 Pose,
                 f"/model/{name}/pose",
@@ -57,18 +60,28 @@ class GazeboPhysicsBenchmarkNode(Node):
         if not self.client.wait_for_server(timeout_sec=10.0):
             raise RuntimeError("未连接到 /grasp/pick_and_place，请先启动 gazebo_grasp_sim.launch.py！")
 
-        print(f"🏁 启动 V2.0 真实 Gazebo 3D 物理随机 Benchmark（共 {total_episodes} 轮，涵盖全部 4 类工件）...")
+        print(f"🏁 启动 V2.0 真实 Gazebo 3D 物理随机 Benchmark（mode={self.mode}, 共 {total_episodes} 轮）...")
         records = []
 
         for ep in range(1, total_episodes + 1):
-            target = OBJECTS[(ep - 1) % len(OBJECTS)]
+            target = self.objects[(ep - 1) % len(self.objects)]
             zone = "left" if ep % 2 == 1 else "right"
             sx, sy = SORT_ZONES_XY[zone]
             seed = start_seed + ep
 
-            print(f"\n================ [Episode {ep:02d}/{total_episodes}] 随机桌面 seed={seed} | 目标={target} -> {zone} ================")
+            print(f"\n================ [Episode {ep:02d}/{total_episodes}] mode={self.mode} seed={seed} | 目标={target} -> {zone} ================")
             subprocess.run(
-                ["ros2", "run", "arm_vision_grasp_ros2", "spawn_random_scene", "--reset", "--seed", str(seed)],
+                [
+                    "ros2",
+                    "run",
+                    "arm_vision_grasp_ros2",
+                    "spawn_random_scene",
+                    "--mode",
+                    self.mode,
+                    "--reset",
+                    "--seed",
+                    str(seed),
+                ],
                 check=False,
             )
             self._spin_sleep(1.5)  # 等待刚体落地静止并刷新 6 Hz 俯拍视觉
@@ -125,7 +138,7 @@ class GazeboPhysicsBenchmarkNode(Node):
         total_ok = first_try_ok + recovered_ok
         placed_errs = [r["placement_error_mm"] for r in records if r["physically_placed"]]
         per_obj = {}
-        for obj in OBJECTS:
+        for obj in self.objects:
             sub = [r for r in records if r["target"] == obj]
             if sub:
                 per_obj[obj] = {
@@ -135,7 +148,7 @@ class GazeboPhysicsBenchmarkNode(Node):
                 }
 
         summary = {
-            "benchmark_mode": "V2.0_Gazebo_Harmonic_3D_Real_Physics",
+            "benchmark_mode": f"V2.0_Gazebo_Harmonic_3D_Real_Physics_{self.mode}",
             "total_episodes": n,
             "first_try_success_count": first_try_ok,
             "recovered_success_count": recovered_ok,
@@ -164,13 +177,14 @@ class GazeboPhysicsBenchmarkNode(Node):
 
 def main(args=None) -> None:
     parser = argparse.ArgumentParser(description="Gazebo Harmonic 3D 真实物理抓取随机 Benchmark")
+    parser.add_argument("--mode", choices=["sim", "real_desk"], default="sim", help="与 gazebo_grasp_sim.launch.py 的 scene_mode 保持一致")
     parser.add_argument("--episodes", type=int, default=12, help="评测总轮次（默认 12 轮，覆盖 4 类工件各 3 轮）")
     parser.add_argument("--seed", type=int, default=100, help="随机起始种子")
     parser.add_argument("--project-root", type=str, default="")
     parsed, _ = parser.parse_known_args()
 
     rclpy.init(args=args)
-    node = GazeboPhysicsBenchmarkNode(parsed.project_root)
+    node = GazeboPhysicsBenchmarkNode(parsed.project_root, mode=parsed.mode)
     try:
         node.run_episodes(total_episodes=parsed.episodes, start_seed=parsed.seed)
     finally:

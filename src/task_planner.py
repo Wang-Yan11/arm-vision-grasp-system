@@ -74,7 +74,9 @@ def _call_llm_planner(instruction: str) -> list[dict[str, Any]] | None:
     model = os.environ.get("LLM_MODEL", "deepseek-chat")
     system_prompt = (
         "你是六轴机械臂视觉抓取任务编排器。请根据用户中文指令和下面注册的原子技能库 SKILL_REGISTRY，"
-        "严格输出一个 JSON 数组，每个元素包含 target_class (red_block/blue_cylinder/green_bolt_box/yellow_cap)、"
+        "严格输出一个 JSON 数组，每个元素包含 target_class "
+        "(支持仿真类: red_block/blue_cylinder/green_bolt_box/yellow_cap；"
+        "真实桌面类: tea_pack/earbud_case/spray_bottle/remote_control)、"
         "sort_zone (left/right/center) 和 skill_sequence（从 SKILL_REGISTRY 的 skill_name 中按顺序选择）。"
         "只输出合法 JSON，不要附加任何解释。\n"
         f"SKILL_REGISTRY = {json.dumps(SKILL_REGISTRY, ensure_ascii=False)}"
