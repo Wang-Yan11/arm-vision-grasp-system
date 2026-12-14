@@ -1,16 +1,17 @@
-# 面向六轴桌面机械臂的视觉感知与容错抓取闭环系统（V2.0）
+# 面向六轴桌面机械臂的视觉感知与容错抓取闭环系统（V2.1）
 
-> 端到端具身智能工程项目：融合 **真实桌面数据集微调 + ONNX Runtime 低延迟实时流 + 2D 旋转抓取角估计（OBB） + 6-DOF 正逆运动学与五次多项式插值 + 标准行为树自救与入框闭环校验 + 中文/LLM 多步放入与取出编排 + ROS 2 Jazzy Action + Gazebo Harmonic 3D 物理仿真**。
+> 端到端具身智能工程项目：融合 **真实桌面数据集微调 + ONNX Runtime 低延迟实时流 + 同光心 RGB-D 顶层深度切片解堆叠清障（全压/半压随机遮挡自适应） + 6-DOF 正逆运动学与五次多项式插值 + ±7.5N 力限幅夹爪宽度防滑与俯拍视觉入框真机同构双闭环（零仿真真值依赖） + 中文/LLM 多步放入与取出编排 + ROS 2 Jazzy Action + Gazebo Harmonic 3D 物理仿真**。
 >
-> 📑 **项目路演 PPT（9 页可编辑版，含完整面试演讲备注）**：[docs/Arm_Vision_Grasp_System_V2.0.1.pptx](docs/Arm_Vision_Grasp_System_V2.0.1.pptx)  
-> 🎬 **Gazebo 3D 实景抓取与自救录屏**：[docs/gazebo_live_grasp_demo.webm](docs/gazebo_live_grasp_demo.webm)
+> 📑 **项目路演 PPT（V2.1 · 9 页原生可编辑版，含完整面试演讲备注）**：[docs/Arm_Vision_Grasp_System_V2.1.pptx](docs/Arm_Vision_Grasp_System_V2.1.pptx)  
+> 🎬 **Gazebo 3D 实景抓取与自救录屏**：[docs/gazebo_live_grasp_demo.webm](docs/gazebo_live_grasp_demo.webm)  
+> ✅ **开箱复现保障**：仓库已随附轻量推理权重（`weights/best.onnx`、`weights/real_desk_best.onnx`）与全部实测 JSON / VMware ROS 2 取证文件，克隆后按第 4 节安装依赖即可直接运行全套 10 项测试与 Gazebo 3D 仿真！
 
 ---
 
 ## 0. 核心可视化展示
 
-### V2.0 四层闭环系统架构
-![V2.0 系统架构](docs/v2_system_architecture.png)
+### V2.1 四层闭环系统架构（含 RGB-D 自动清障与零真值双反馈）
+![V2.1 系统架构](docs/v2_system_architecture.png)
 
 ### Gazebo Harmonic 3D 实景抓取（真实书桌贴图 + 空调遥控器抓取 + ROS 2 实时终端）
 ![Gazebo 3D 实景抓取](docs/gazebo_real_desk_live_grasp.jpg)
@@ -86,6 +87,7 @@ arm_vision_grasp_system/
 │   ├── atomic_skills.py                # 4 项标准化原子技能 + 置信度三段路由 + SKILL_REGISTRY
 │   ├── task_planner.py                 # 中文/LLM 多步任务编排器（动态校验 SKILL_REGISTRY）
 │   ├── grasp_feedback_verifier.py      # 真机同构闭环校验（夹爪反馈宽度防抓空/滑落 + 俯拍视觉入框复验）
+│   ├── rgbd_deocclusion.py             # RGB-D 三维高度图重建、顶层深度切片与全压/半压遮挡清障算法
 │   ├── grasp_behavior_tree.py          # 抓取任务行为树装配与命令行中文控制入口
 │   ├── train_and_export.py             # 仿真数据集微调与 ONNX 对齐导出
 │   ├── train_real_desk.py              # 真实实拍桌面集微调、ONNX 对齐与逐类误差分析
@@ -106,11 +108,11 @@ arm_vision_grasp_system/
 │       ├── config/{gazebo_bridge.yaml, arm_grasp.rviz, ros2_params.yaml}
 │       ├── launch/{gazebo_grasp_sim.launch.py, grasp_system.launch.py}
 │       └── arm_vision_grasp_ros2/
-│           ├── vision_detector_node.py           # BestEffort QoS 订阅 + ONNX + OBB + 调试图发布
-│           ├── grasp_action_server_node.py       # MultiThreaded Action Server + 夹爪宽度防滑 + 俯拍视觉入框闭环
+│           ├── vision_detector_node.py           # BestEffort QoS 订阅 RGB-D + ONNX + 顶层遮挡分割 + 调试图发布
+│           ├── grasp_action_server_node.py       # MultiThreaded Action Server + 自动掀盖清障 + 夹爪宽度防滑 + 视觉入框闭环
 │           ├── keyboard_arm_teleop_node.py       # 终端免回车 6-DOF 键盘点动 + 一键自主抓取
-│           ├── nl_command_node.py                # 中文打字指挥台 -> ActionClient 实时进度反馈
-│           ├── spawn_random_scene.py             # 带 PosePublisher (供独立裁判评测) 的 3D 刚体随机场景生成器
+│           ├── nl_command_node.py                # 中文/LLM 指挥台（含 occlude 一键随机压盖场景）-> ActionClient
+│           ├── spawn_random_scene.py             # 3D 刚体与随机全压/半压未知遮挡几何体生成器
 │           └── gazebo_physics_benchmark.py       # 多轮随机 Gazebo 3D 物理抓取自动化 Benchmark
 ├── tests/                              # 10 个自动化单元测试与离线安检脚本
 ├── docs/                               # 需求规格、V2.0 验收报告与简历面试话术包
@@ -135,30 +137,69 @@ foreach ($t in @(
   'tests.test_benchmark_acceptance'
 )) { python -m $t; if ($LASTEXITCODE -ne 0) { break } }
 
-# 2. 体验中文多步指令编排与行为树执行（支持多目标放入与「拿出来」回桌中央）
-python -m src.grasp_behavior_tree --command "先把遥控器放到左边，再把茶包放到右边，然后把茶包拿出来"
+# 2. 体验中文多步指令编排与行为树执行（支持接入 LLM API 或离线回退）
+# （可选）配置大模型 API（DeepSeek / 通义千问等 OpenAI 兼容接口）：
+$env:LLM_API_KEY = "sk-替换成你的真实API_KEY"
+$env:LLM_BASE_URL = "https://api.deepseek.com/v1"
+$env:LLM_MODEL = "deepseek-chat"
+python -m src.task_planner
+python -m src.grasp_behavior_tree --command "先把红方块抓到左边，再把绿零件盒放到右边"
 
 # 3. 用笔记本摄像头实时体验真实桌面 4 类物体 ONNX + OBB 抓取角检测
 python tools/live_real_desk_demo.py --source 0
 ```
 
-### B. Ubuntu 24.04（ROS 2 Jazzy + Gazebo Harmonic）3D 物理仿真与操控
+### B. Ubuntu 24.04（ROS 2 Jazzy + Gazebo Harmonic）3D 物理仿真与 LLM 操控
+
+#### 1. 终端 1：编译并一键启动 Gazebo 3D 六轴机械臂与 RGB-D 视觉系统
 ```bash
-# 终端 1：编译并一键启动 Gazebo 3D 六轴机械臂
-#   默认 scene_mode:=real_desk（真实木纹桌面 + 茶包/耳机盒/喷雾瓶/遥控器 + real_desk_best.onnx）
-#   若要复现标准彩色块 12 轮物理 Benchmark，请传 scene_mode:=sim
+# 将 PROJ 替换为本仓库在 Ubuntu 中的绝对路径（VMware 共享目录示例）
 PROJ=/mnt/hgfs/gupao/arm_vision_grasp_system
 mkdir -p ~/arm_build && cd ~/arm_build
 source /opt/ros/jazzy/setup.bash
 colcon build --base-paths "$PROJ/ros2_ws/src"
 source ~/arm_build/install/setup.bash
+
+# 方式一：默认启动真实桌面模式（茶包 / 耳机盒 / 喷雾瓶 / 遥控器 + real_desk_best.onnx）
 ros2 launch arm_vision_grasp_ros2 gazebo_grasp_sim.launch.py project_root:="$PROJ" scene_mode:=real_desk
 
-# 终端 2：任选操控方式或运行物理 Benchmark（--mode 需与终端 1 的 scene_mode 保持一致）
-#   打字示例（支持放入、取出与多步组合，且具备搬运防滑落 + 放完入框闭环校验）：
-#   "先把遥控器放到左边，再把茶包放到右边，然后把茶包拿出来"
-source /opt/ros/jazzy/setup.bash && source ~/arm_build/install/setup.bash
+# 方式二：开局直接随机投放未知压盖/遮挡几何体（验证 RGB-D 全压/半压自动掀盖清障）
+# ros2 launch arm_vision_grasp_ros2 gazebo_grasp_sim.launch.py project_root:="$PROJ" scene_mode:=real_desk occlude:=true
+
+# 方式三：复现标准彩色块 12 轮物理 Benchmark（红方块 / 蓝圆柱 / 绿零件盒 / 黄瓶盖）
+# ros2 launch arm_vision_grasp_ros2 gazebo_grasp_sim.launch.py project_root:="$PROJ" scene_mode:=sim
+```
+
+#### 2. 终端 2：启动接入 LLM 大模型的中文自然语言指挥台
+```bash
+PROJ=/mnt/hgfs/gupao/arm_vision_grasp_system
+source /opt/ros/jazzy/setup.bash
+source ~/arm_build/install/setup.bash
+
+# 方案 A：接入 DeepSeek 大模型（默认兼容接口）
+export LLM_API_KEY="sk-替换成你的真实API_KEY"
+export LLM_BASE_URL="https://api.deepseek.com/v1"
+export LLM_MODEL="deepseek-chat"
+
+# 方案 B：接入阿里云通义千问（Qwen）则取消下面三行注释
+# export LLM_API_KEY="sk-替换成你的百炼API_KEY"
+# export LLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+# export LLM_MODEL="qwen-plus"
+
+# 启动中文自然语言指挥台（不设 LLM_API_KEY 时自动无缝回退至离线本地解析器）
 ros2 run arm_vision_grasp_ros2 nl_command_node --ros-args -p project_root:="$PROJ"
-# 或键盘实时点动：ros2 run arm_vision_grasp_ros2 keyboard_arm_teleop_node
-# 或 12 轮随机 3D 物理评测：ros2 run arm_vision_grasp_ros2 gazebo_physics_benchmark --mode sim --episodes 12 --project-root "$PROJ"
+```
+
+> **指挥台交互示例**：
+> - 当终端输出 `📋 任务编排器（llm_api）已拆解为 X 步原子抓取` 即表示大模型 API 生效；
+> - **常规多步抓放与取出**：`先把遥控器放到左边，再把茶包放到右边，然后把茶包拿出来`；
+> - **一键生成随机遮挡/堆叠测试局**：直接输入 `occlude`（随机全压/半压/散落）、`occlude full`（必含 100% 完全盖住目标）、`occlude half`（半压住目标）或 `random`（恢复无遮挡 4 件套），再输入抓取被压目标的中文指令即可观察自动掀盖清障闭环。
+
+#### 3. 其他可选操控与物理评测命令（在终端 2 运行）
+```bash
+# 键盘实时点动 6-DOF 机械臂
+ros2 run arm_vision_grasp_ros2 keyboard_arm_teleop_node
+
+# 12 轮随机 3D 物理 Benchmark 独立评测（--mode 需与终端 1 的 scene_mode 保持一致）
+ros2 run arm_vision_grasp_ros2 gazebo_physics_benchmark --mode sim --episodes 12 --project-root "$PROJ"
 ```

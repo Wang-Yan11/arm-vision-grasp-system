@@ -34,7 +34,7 @@ CLASS_ALIASES: dict[str, list[str]] = {
     # 真实桌面实拍 4 类（支持 Sim2Real 实拍模型无缝中文操控）
     "tea_pack": ["茶包", "小茶包", "方块茶包", "tea_pack", "tea"],
     "earbud_case": ["耳机", "耳机盒", "蓝牙耳机", "earbud_case", "earbud"],
-    "spray_bottle": ["喷雾", "喷雾瓶", "小瓶子", "透明瓶", "spray_bottle", "spray"],
+    "spray_bottle": ["喷雾", "喷雾瓶", "喷壶", "小喷壶", "瓶子", "小瓶子", "透明瓶", "spray_bottle", "spray"],
     "remote_control": ["遥控器", "空调遥控器", "遥控", "remote_control", "remote"],
 }
 

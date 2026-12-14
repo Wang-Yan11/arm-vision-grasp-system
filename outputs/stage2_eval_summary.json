@@ -1,0 +1,72 @@
+{
+  "req_02_alignment_passed": true,
+  "onnx_input_shape": [
+    1,
+    3,
+    640,
+    640
+  ],
+  "onnx_output_shape": [
+    1,
+    8,
+    8400
+  ],
+  "final_mAP50": 1.0,
+  "alignment_error_px": {
+    "mean_px": 0.139,
+    "max_px": 0.63,
+    "matched_boxes": 133
+  },
+  "speed_benchmark": {
+    "pytorch_rtx5060_gpu": {
+      "mean_ms": 18.7,
+      "p50_ms": 15.83,
+      "p95_ms": 28.74,
+      "fps": 53.5
+    },
+    "pytorch_cpu": {
+      "mean_ms": 37.41,
+      "p50_ms": 37.97,
+      "p95_ms": 42.35,
+      "fps": 26.7
+    },
+    "onnxruntime_cpu": {
+      "mean_ms": 27.26,
+      "p50_ms": 28.24,
+      "p95_ms": 31.98,
+      "fps": 36.7
+    }
+  },
+  "hardest_val_samples": [
+    {
+      "image": "val_0035.jpg",
+      "gt_objects": 3,
+      "pred_objects": 3,
+      "min_conf": 0.888
+    },
+    {
+      "image": "val_0034.jpg",
+      "gt_objects": 3,
+      "pred_objects": 3,
+      "min_conf": 0.89
+    },
+    {
+      "image": "val_0036.jpg",
+      "gt_objects": 2,
+      "pred_objects": 2,
+      "min_conf": 0.901
+    },
+    {
+      "image": "val_0027.jpg",
+      "gt_objects": 2,
+      "pred_objects": 2,
+      "min_conf": 0.928
+    },
+    {
+      "image": "val_0033.jpg",
+      "gt_objects": 3,
+      "pred_objects": 3,
+      "min_conf": 0.934
+    }
+  ]
+}

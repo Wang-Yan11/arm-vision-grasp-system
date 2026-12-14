@@ -20,6 +20,7 @@ import yaml
 from src.behavior_tree import ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator
 from src.grasp_feedback_verifier import verify_gripper_holding, verify_visual_in_sort_zone
 from src.grasp_pose_estimator import estimate_grasp_orientation
+from src.rgbd_deocclusion import CameraIntrinsics, analyze_rgbd_scene
 from src.realtime_stream import VideoCaptureCamera
 from src.task_planner import TaskCommandPlanner
 from tools.quick_labeler import export_train_val_dataset, load_yolo_labels, save_yolo_labels, xyxy_to_yolo
@@ -176,6 +177,97 @@ def test_grasp_feedback_verifier_gripper_and_vision() -> None:
     print("[PASS] 真机同构夹爪关节宽度判据与俯拍相机二次视觉入框判据验证通过！")
 
 
+def _paint_rotated_height_box(
+    height_map: np.ndarray,
+    intr: CameraIntrinsics,
+    x_m: float,
+    y_m: float,
+    top_z_m: float,
+    len_mm: float,
+    wid_mm: float,
+    img_long_deg: float,
+) -> tuple[float, float, float, float]:
+    """在合成高度图上按针孔投影绘制一个三维长方体顶面，返回轴对齐像素框 xyxy。"""
+    d_m = intr.cam_z_m - top_z_m
+    f = intr.focal_px
+    u_c = intr.cx - (y_m - intr.cam_y_m) * f / d_m
+    v_c = intr.cy - (x_m - intr.cam_x_m) * f / d_m
+    px_per_mm = (f / d_m) / 1000.0
+    rect = ((u_c, v_c), (len_mm * px_per_mm, wid_mm * px_per_mm), img_long_deg)
+    pts = cv2.boxPoints(rect).astype(np.int32)
+    layer = np.zeros_like(height_map, dtype=np.float32)
+    cv2.fillConvexPoly(layer, pts, float(top_z_m))
+    np.maximum(height_map, layer, out=height_map)
+    return float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())
+
+
+def test_rgbd_deocclusion_full_and_half_stacking() -> None:
+    intr = CameraIntrinsics()
+
+    # 场景 A：茶包在 (0.27, 0.00) 被 72x52mm 未知盖板 100% 完全盖住 (顶高 0.050m，旋转 25°)，
+    # 同时旁边有正常耳机盒 (0.33, 0.09, h=0.026m)、正常高个喷雾瓶 (0.23, -0.09, h=0.064m) 及暂存区废块 (0.385, -0.185)
+    h_full = np.zeros((480, 640), dtype=np.float32)
+    eb_box = _paint_rotated_height_box(h_full, intr, 0.33, 0.09, 0.026, 54.0, 46.0, 0.0)
+    sp_box = _paint_rotated_height_box(h_full, intr, 0.23, -0.09, 0.064, 40.0, 40.0, 0.0)
+    _paint_rotated_height_box(h_full, intr, 0.385, -0.185, 0.028, 48.0, 44.0, 0.0)  # 清障暂存区废料应被自动忽略
+    _paint_rotated_height_box(h_full, intr, 0.27, 0.00, 0.050, 72.0, 52.0, 25.0)    # 完全盖在茶包上的未知几何体
+
+    depth_full = intr.cam_z_m - h_full
+    rgb_dets_full = [
+        {
+            "class_name": "earbud_case",
+            "conf": 0.86,
+            "box_xyxy": list(eb_box),
+            "center_uv": [(eb_box[0] + eb_box[2]) / 2, (eb_box[1] + eb_box[3]) / 2],
+            "image_yaw_rad": 0.0,
+            "yaw_rad": 0.0,
+            "pose_m": [0.33, 0.09, 0.022],
+        },
+        {
+            "class_name": "spray_bottle",
+            "conf": 0.88,
+            "box_xyxy": list(sp_box),
+            "center_uv": [(sp_box[0] + sp_box[2]) / 2, (sp_box[1] + sp_box[3]) / 2],
+            "image_yaw_rad": 0.0,
+            "yaw_rad": 0.0,
+            "pose_m": [0.23, -0.09, 0.022],
+        },
+    ]
+    res_full = analyze_rgbd_scene(depth_full, rgb_dets_full, intr)
+    assert len(res_full["occluders"]) == 1, f"应仅识别出 1 个压盖几何体（忽略正常已知物与暂存区），实际：{res_full['occluders']}"
+    occ0 = res_full["occluders"][0]
+    assert occ0["is_elevated_stack"] is True
+    assert math.hypot(occ0["pose_m"][0] - 0.27, occ0["pose_m"][1] - 0.00) < 0.005
+    assert 0.033 <= occ0["grasp_z_m"] <= 0.037, f"高层抓取高度应悬于底层目标之上：{occ0['grasp_z_m']}"
+    expected_robot_yaw_deg = -(25.0 + 90.0)
+    assert _angular_diff_deg_mod180(math.degrees(occ0["yaw_rad"]), expected_robot_yaw_deg) < 8.0
+
+    # 场景 B：茶包在 (0.28, -0.02, h=0.024m) 露出一半被 YOLO 检出，但其半边压着一块未知几何体 (0.28, -0.038, 顶高 0.052m)
+    h_half = np.zeros((480, 640), dtype=np.float32)
+    tea_box = _paint_rotated_height_box(h_half, intr, 0.28, -0.02, 0.024, 58.0, 50.0, 0.0)
+    _paint_rotated_height_box(h_half, intr, 0.28, -0.038, 0.052, 48.0, 44.0, 0.0)
+    depth_half = intr.cam_z_m - h_half
+    rgb_dets_half = [
+        {
+            "class_name": "tea_pack",
+            "conf": 0.55,
+            "box_xyxy": list(tea_box),
+            "center_uv": [(tea_box[0] + tea_box[2]) / 2, (tea_box[1] + tea_box[3]) / 2],
+            "image_yaw_rad": 0.0,
+            "yaw_rad": 0.0,
+            "pose_m": [0.28, -0.02, 0.022],
+        }
+    ]
+    res_half = analyze_rgbd_scene(depth_half, rgb_dets_half, intr)
+    tea_enh = res_half["detections"][0]
+    assert tea_enh["occluded_by"] is not None, "半压住的茶包必须绑定顶层遮挡几何体 occluded_by！"
+    bound_occ = tea_enh["occluded_by"]
+    # 验证顶层深度切片成功剥离了底层茶包粘连：抓点应精准对准上层几何体中心 (0.28, -0.038) 而非底层茶包 (-0.02)
+    assert math.hypot(bound_occ["pose_m"][0] - 0.28, bound_occ["pose_m"][1] - (-0.038)) < 0.005
+    assert bound_occ["grasp_z_m"] >= 0.034
+    print("[PASS] RGB-D 顶层深度切片解堆叠（100% 完全压盖盲搜 + 50% 半压粘连剥离 + 喷壶别名）全部验证通过！")
+
+
 if __name__ == "__main__":
     test_grasp_pose_estimator_rotated_blocks()
     test_behavior_tree_primitives_and_timeout()
@@ -183,4 +275,5 @@ if __name__ == "__main__":
     test_video_capture_camera_reads_real_mp4()
     test_quick_labeler_export_relative_dataset()
     test_grasp_feedback_verifier_gripper_and_vision()
+    test_rgbd_deocclusion_full_and_half_stacking()
     print("\n🎉 V2.0 全部新增核心模块单元测试通过！")

@@ -89,12 +89,12 @@ def draw_v2_architecture() -> Path:
     # Title banner
     ax.text(
         0.50, 0.964,
-        "V2.0 面向六轴桌面机械臂的视觉感知与容错抓取闭环系统架构",
-        ha="center", va="center", fontsize=16.5, fontweight="bold", color="#0F172A",
+        "V2.1 面向六轴桌面机械臂的 RGB-D 感知与容错清障抓取闭环架构",
+        ha="center", va="center", fontsize=16.2, fontweight="bold", color="#0F172A",
     )
     ax.text(
         0.50, 0.927,
-        "真实桌面实拍视觉域 (113张, mAP@50=96.6%, ONNX 0.016px)  ×  ROS 2 Jazzy + Gazebo Harmonic 3D 物理执行域 (6-DOF FK/IK + 标准行为树)",
+        "真实桌面实拍视觉域 (113张, mAP@50=96.6%, ONNX 0.016px)  ×  RGB-D 深度解堆叠清障 + 零真值依赖 3D 物理闭环",
         ha="center", va="center", fontsize=9.8, color="#475569",
     )
 
@@ -127,21 +127,21 @@ def draw_v2_architecture() -> Path:
     ax.text(0.062, 0.679, "② 视觉感知与手眼标定层 (Perception & Calibration)", fontsize=9.5, fontweight="bold", color="#047857")
 
     _box(ax, 0.064, 0.534, 0.178, 0.122,
-         "俯拍图像流 & 最新帧槽",
-         "BestEffort QoS 订阅相机\nLatestFrameSlot 丢旧保新\n帧龄 P95 降 10.3x (78.6ms)",
-         "#FFFFFF", "#059669", body_fs=8.1)
+         "俯拍 RGB-D 流 & 最新帧槽",
+         "BestEffort 订阅 RGB+Depth\nLatestFrameSlot 丢旧保新\n帧龄 P95 降 10.3x (78.6ms)",
+         "#FFFFFF", "#059669", body_fs=8.0)
     _box(ax, 0.272, 0.534, 0.178, 0.122,
          "轻量 ONNX Runtime 推理",
          "零 PyTorch / Ultralytics 依赖\n实拍 4 类 mAP@50=96.6%\n对齐 0.016px | CPU ~30ms",
          "#FFFFFF", "#047857", body_fs=8.1)
     _box(ax, 0.064, 0.372, 0.178, 0.112,
-         "2D 抓取偏航角估计 (OBB)",
-         "前景色彩距离分割 + minAreaRect\n计算夹爪垂直短边夹持角 yaw",
-         "#FFFFFF", "#0D9488", body_fs=8.0)
+         "RGB-D 顶层切片与防碰 OBB",
+         "3D 高度图剥离全压/半压粘连\n分层定高 + 指尖防碰撞选角",
+         "#FFFFFF", "#0D9488", body_fs=7.9)
     _box(ax, 0.272, 0.372, 0.178, 0.112,
-         "9 点单应性手眼标定",
-         "像素 (u, v) -> 底座 (x, y, z)\n重投影均值 0.732mm (<5mm)\n发布 /vision/all_detections",
-         "#FFFFFF", "#0F766E", body_fs=8.0)
+         "3D 深度反投影 / 9点标定",
+         "零透视视差 (x,y,grasp_z)\n发布目标 + 未知压盖物列表",
+         "#FFFFFF", "#0F766E", body_fs=7.9)
 
     _arrow(ax, 0.250, 0.595, 0.264, 0.595, "", "#059669")
     # Clean orthogonal Z-connector from ONNX bottom -> OBB top inside empty gap y=0.508
@@ -159,9 +159,9 @@ def draw_v2_architecture() -> Path:
     ax.text(0.560, 0.679, "③ 行为树容错决策与 6-DOF 规划层 (BT & Kinematics)", fontsize=9.5, fontweight="bold", color="#C2410C")
 
     _box(ax, 0.562, 0.534, 0.180, 0.122,
-         "标准行为树引擎 (BT)",
-         "Timeout -> Retry(<=3) ->\nSequence + Fallback 自救\n夹爪宽度防滑 + 视觉入框复验",
-         "#FFFFFF", "#EA580C", body_fs=8.1)
+         "标准行为树 & 自动清障",
+         "全压盲搜 / 半压先掀盖清障\n夹爪宽度防滑 + 视觉入框复验\nTimeout -> Retry(<=3) 自救",
+         "#FFFFFF", "#EA580C", body_fs=7.9)
     _box(ax, 0.768, 0.534, 0.180, 0.122,
          "SafeArmWrapper 安全红线",
          "YAML 开机安检 + 软限位\nX/Y/Z 越界与撞桌 100% 急停\n异常自动落盘现场证据包",
@@ -196,20 +196,20 @@ def draw_v2_architecture() -> Path:
 
     _box(ax, 0.064, 0.048, 0.326, 0.208,
          "Gazebo Harmonic 3D 物理仿真世界",
-         "1:1 六轴机械臂 URDF + 力限幅高摩擦双指夹爪\n"
-         "隐式速度约束位置控制 (消除腕部小惯量抖振)\n"
-         "实拍原木书桌贴图 + 4 样数字孪生物体 (茶包/遥控器等)\n"
+         "1:1 六轴机械臂 URDF + ±7.5N 力限幅双指夹爪\n"
+         "同光心 RGB-D 俯拍相机 + 隐式速度约束防抖振\n"
+         "实拍书桌 4 件套 + 随机全压/半压未知几何体\n"
          "夹爪宽度反馈 + 俯拍视觉入框校验 (零真值泄露)\n"
          "12 轮随机物理测试: 抓起率 83.3% / 放稳率 75.0%",
-         "#FFFFFF", "#6D28D9", body_fs=8.0)
+         "#FFFFFF", "#6D28D9", body_fs=7.9)
     _box(ax, 0.436, 0.048, 0.264, 0.208,
-         "ros_gz_bridge (20 路双向桥接枢纽)",
+         "ros_gz_bridge (21 路双向桥接枢纽)",
          "/clock, /joint_states (381.8 Hz 含双指宽度)\n"
-         "/camera/color/image_raw & camera_info\n"
+         "/camera/color & /depth/image_raw (RGB-D)\n"
          "/arm/joint_1..6 & finger_l/r/cmd_pos\n"
          "/model/<obj>/pose (仅供独立评测裁判)\n"
          "robot_state_publisher 10 节点 TF2 树",
-         "#FFFFFF", "#7C3AED", body_fs=8.0)
+         "#FFFFFF", "#7C3AED", body_fs=7.9)
     _box(ax, 0.746, 0.048, 0.202, 0.208,
          "ArmInterface 硬件抽象插槽",
          "• Gazebo 3D 物理臂 (已闭环)\n"
@@ -222,11 +222,11 @@ def draw_v2_architecture() -> Path:
     # Zero-crossing cross-layer routing:
     # 1) Gazebo <-> ros_gz_bridge (Ignition Transport)
     _arrow(ax, 0.398, 0.152, 0.428, 0.152, "", "#6D28D9", style="<|-|>")
-    # 2) ros_gz_bridge -> Perception RGB stream via horizontal corridor y=0.324 -> outer left gutter x=0.022 -> 2A left
+    # 2) ros_gz_bridge -> Perception RGB-D stream via horizontal corridor y=0.324 -> outer left gutter x=0.022 -> 2A left
     _polyline_arrow(
         ax,
         [(0.464, 0.264), (0.464, 0.324), (0.022, 0.324), (0.022, 0.595), (0.056, 0.595)],
-        label="RGB图像\n(BestEffort)", col="#059669", lpos=(0.240, 0.324),
+        label="RGB-D图像\n(BestEffort)", col="#059669", lpos=(0.240, 0.324),
     )
     # 3) ros_gz_bridge -> BT gripper finger width feedback straight up center gutter middle lane (x=0.514)
     _polyline_arrow(

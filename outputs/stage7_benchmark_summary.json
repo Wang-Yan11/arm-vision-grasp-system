@@ -1,0 +1,22 @@
+{
+  "benchmark_mode": "V2.0_SIL_Real_BT_6DOF_IK_ONNX",
+  "total_episodes": 40,
+  "first_try_success_count": 24,
+  "recovered_success_count": 8,
+  "human_review_count": 0,
+  "safety_blocked_count": 2,
+  "hard_failed_count": 6,
+  "first_try_success_rate_pct": 60.0,
+  "total_grasp_success_rate_pct": 80.0,
+  "safe_handling_rate_pct": 85.0,
+  "recovery_gain_pct": 20.0,
+  "mean_episode_ms": 68.2,
+  "p95_episode_ms": 159.7,
+  "category_breakdown": {
+    "slip_recovered": 8,
+    "none": 24,
+    "camera_blackout": 2,
+    "out_of_workspace_blocked": 2,
+    "glare_low_conf_escalated": 4
+  }
+}

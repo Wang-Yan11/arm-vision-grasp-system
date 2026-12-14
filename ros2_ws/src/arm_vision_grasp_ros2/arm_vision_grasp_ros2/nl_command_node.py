@@ -62,23 +62,46 @@ def main(args=None) -> None:
     rclpy.init(args=args)
     node = NaturalLanguageCommandNode()
 
-    print("\n" + "=" * 68)
-    print("🧠 V2.0 中文自然语言机械臂指挥台（接入 ROS 2 Action + Gazebo 6-DOF）")
+    print("\n" + "=" * 72)
+    print("🧠 V2.1 中文自然语言机械臂指挥台（支持 RGB-D 自动掀盖清障 + Gazebo 6-DOF）")
     print("   真实桌面示例：先把遥控器放到左边，再把茶包放到右边，然后把茶包拿出来")
-    print("   标准方块示例：先把红方块抓到左边，再把蓝圆柱放到右边")
-    print("   快捷命令：输入 random 刷新真实桌面 4 件套 | 输入 q 退出")
-    print("=" * 68)
+    print("   遮挡场景生成：输入 occlude (随机全压/半压几何体) | occlude full (必含全压) | occlude half (半压)")
+    print("   常规场景重置：输入 random 刷新无遮挡桌面 4 件套 | 输入 q 退出")
+    print("=" * 72)
 
     try:
         while rclpy.ok():
             text = input("\n💬 请输入指令 > ").strip()
             if not text:
                 continue
-            if text.lower() in {"q", "quit", "exit"}:
+            low = text.lower()
+            if low in {"q", "quit", "exit"}:
                 break
-            if text.lower() in {"random", "reset", "随机"}:
+            if low in {"random", "reset", "随机"}:
                 subprocess.run(
                     ["ros2", "run", "arm_vision_grasp_ros2", "spawn_random_scene", "--mode", "real_desk", "--reset"],
+                    check=False,
+                )
+                continue
+            if low.startswith("occlude") or text in {"遮挡", "堆叠", "全压", "半压"}:
+                occ_mode = "random"
+                if "full" in low or text == "全压":
+                    occ_mode = "full"
+                elif "half" in low or text == "半压":
+                    occ_mode = "half"
+                subprocess.run(
+                    [
+                        "ros2",
+                        "run",
+                        "arm_vision_grasp_ros2",
+                        "spawn_random_scene",
+                        "--mode",
+                        "real_desk",
+                        "--reset",
+                        "--occlude",
+                        "--occlude-mode",
+                        occ_mode,
+                    ],
                     check=False,
                 )
                 continue

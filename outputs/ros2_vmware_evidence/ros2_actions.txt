@@ -1,0 +1,1 @@
+/grasp/pick_and_place [arm_vision_grasp_interfaces/action/PickAndPlace]

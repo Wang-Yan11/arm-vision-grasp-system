@@ -20,6 +20,7 @@ from launch_ros.substitutions import FindPackageShare
 
 def _build_mode_nodes(context, *args, **kwargs):
     scene_mode = LaunchConfiguration("scene_mode").perform(context)
+    occlude_arg = LaunchConfiguration("occlude").perform(context).strip().lower()
     use_sim_time = LaunchConfiguration("use_sim_time")
     project_root = LaunchConfiguration("project_root")
 
@@ -38,18 +39,23 @@ def _build_mode_nodes(context, *args, **kwargs):
         high_conf_th = 0.75
         low_conf_th = 0.40
 
+    spawn_cmd = [
+        "ros2",
+        "run",
+        "arm_vision_grasp_ros2",
+        "spawn_random_scene",
+        "--mode",
+        scene_mode,
+        "--delay",
+        "3.5",
+    ]
+    if occlude_arg in {"true", "1", "yes"}:
+        spawn_cmd.append("--occlude")
+    else:
+        spawn_cmd.append("--fixed")
+
     spawn_objects = ExecuteProcess(
-        cmd=[
-            "ros2",
-            "run",
-            "arm_vision_grasp_ros2",
-            "spawn_random_scene",
-            "--mode",
-            scene_mode,
-            "--delay",
-            "3.5",
-            "--fixed",
-        ],
+        cmd=spawn_cmd,
         output="screen",
     )
 
@@ -168,6 +174,7 @@ def generate_launch_description() -> LaunchDescription:
     return LaunchDescription(
         [
             DeclareLaunchArgument("scene_mode", default_value="real_desk", description="real_desk 或 sim"),
+            DeclareLaunchArgument("occlude", default_value="false", description="是否开局随机投放压盖/遮挡几何体"),
             DeclareLaunchArgument("use_rviz", default_value="false"),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
             DeclareLaunchArgument("project_root", default_value=""),

@@ -1,20 +1,24 @@
-"""ROS 2 节点 2：ONNX 视觉检测 + 2D 抓取角估计 + 手眼标定 + 调试画中画发布节点。
+"""ROS 2 节点 2：ONNX + RGB-D 3D 视觉感知 + 未知压盖几何体分割 + 2D/3D 抓取角估计节点。
 
 功能链路：
-1. 以 `qos_profile_sensor_data` 订阅 `/camera/color/image_raw`（兼容 Gazebo rgb8 与 OpenCV bgr8）；
+1. 以 `qos_profile_sensor_data` 订阅 `/camera/color/image_raw` 与可选深度流 `/camera/depth/image_raw`（32FC1）；
 2. 运行 ONNX Runtime 推理并估计全部检测到工件的抓取偏航角 yaw；
-3. 通过手眼标定矩阵换算到机械臂底座坐标 `base_link`，同时发布：
+3. 若存在同步深度图，自动激活 `analyze_rgbd_scene`：
+   - 执行零透视视差的 3D 反投影 (u, v, depth) -> base_link (x, y, grasp_z)；
+   - 通过顶层深度切片定位半压或完全盖住目标的未知随机几何体 (`occluders`)，并支持指尖避障选角；
+   - 无深度图时平滑回退至 9 点平面单应性标定。
+4. 发布：
    - `/vision/target_pose`      (PointStamped，当前默认追踪目标坐标)
    - `/vision/detection_meta`   (String JSON，当前默认追踪目标元数据)
-   - `/vision/all_detections`   (String JSON，桌面上所有被识别出的工件列表，供多目标中文指令随时查询！)
-   - `/vision/debug_image`      (sensor_msgs/Image，带实时检测框/OBB/抓取方向线的可视化画面，可在 RViz2 查看)
-4. 可选广播静态 TF2（纯 Python 模拟模式开启；Gazebo 模式下由 robot_state_publisher 统一发布）。
+   - `/vision/all_detections`   (String JSON，含 `detections` 与 `occluders` 完整 3D 场景状态)
+   - `/vision/debug_image`      (sensor_msgs/Image，绘制已知目标框 + 未知遮挡几何体洋红 OBB 框)
 """
 
 from __future__ import annotations
 
 import json
 import math
+import threading
 from pathlib import Path
 
 import cv2
@@ -55,13 +59,18 @@ class VisionDetectorNode(Node):
         from src.grasp_pose_estimator import estimate_grasp_orientation
         from src.hand_eye_calibration import PlanarHandEyeCalibrator, build_default_sim_calibration
         from src.onnx_detector import OnnxWorkpieceDetector
+        from src.rgbd_deocclusion import analyze_rgbd_scene
 
         self._estimate_orientation = estimate_grasp_orientation
+        self._analyze_rgbd = analyze_rgbd_scene
         weights_path = Path(weights_rel) if Path(weights_rel).is_absolute() else (root / weights_rel)
         self.detector = OnnxWorkpieceDetector(weights_path, 640, conf_th, iou_th, class_names=class_names)
 
         calib_path = Path(calib_rel) if Path(calib_rel).is_absolute() else (root / calib_rel)
         self.calibrator = PlanarHandEyeCalibrator.load(calib_path) if calib_path.exists() else build_default_sim_calibration()[0]
+
+        self._depth_lock = threading.Lock()
+        self._latest_depth_m: np.ndarray | None = None
 
         if pub_tf:
             self.tf_broadcaster = StaticTransformBroadcaster(self)
@@ -78,8 +87,14 @@ class VisionDetectorNode(Node):
             self._on_image,
             qos_profile_sensor_data,
         )
+        self.depth_sub = self.create_subscription(
+            Image,
+            "/camera/depth/image_raw",
+            self._on_depth,
+            qos_profile_sensor_data,
+        )
         self.get_logger().info(
-            f"👁️ ONNX 视觉检测节点已启动 | 权重={weights_path.name} | 标定={calib_path.name} | 默认目标={self.target_class}"
+            f"👁️ RGB-D ONNX 视觉感知节点已启动 | 权重={weights_path.name} | 标定={calib_path.name} | 默认目标={self.target_class}"
         )
 
     def _publish_static_camera_tf(self) -> None:
@@ -93,44 +108,104 @@ class VisionDetectorNode(Node):
         t.transform.rotation.w = 1.0
         self.tf_broadcaster.sendTransform(t)
 
+    def _on_depth(self, msg: Image) -> None:
+        try:
+            enc = msg.encoding.lower()
+            if "32fc1" in enc:
+                arr = np.frombuffer(msg.data, dtype=np.float32).reshape(msg.height, msg.width).copy()
+            elif "16uc1" in enc:
+                arr = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width).astype(np.float32) * 0.001
+            else:
+                return
+            with self._depth_lock:
+                self._latest_depth_m = arr
+        except Exception:
+            pass
+
     def _on_image(self, msg: Image) -> None:
         raw = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, 3)
         frame_bgr = raw[:, :, ::-1].copy() if msg.encoding.lower() == "rgb8" else raw.copy()
         res = self.detector.detect(frame_bgr)
 
-        all_items = []
-        vis = frame_bgr.copy()
+        prelim_items = []
         for det in res.detections:
             orient = self._estimate_orientation(frame_bgr, det.box_xyxy)
             x_m, y_m, z_m = self.calibrator.pixel_to_robot(det.center_uv[0], det.center_uv[1])
-            item = {
-                "class_name": det.class_name,
-                "conf": round(det.conf, 3),
-                "infer_ms": round(res.inference_ms, 2),
-                "image_yaw_rad": round(orient.yaw_rad, 4),
-                # Gazebo 俯拍相机坐标系中图像顺时针偏航与世界系 Z 轴偏航互为相反数
-                "yaw_rad": round(-orient.yaw_rad, 4),
-                "yaw_deg": round(math.degrees(-orient.yaw_rad), 1),
-                "pose_m": [round(x_m, 4), round(y_m, 4), round(z_m, 4)],
-            }
-            all_items.append(item)
+            prelim_items.append(
+                {
+                    "class_name": det.class_name,
+                    "conf": round(det.conf, 3),
+                    "infer_ms": round(res.inference_ms, 2),
+                    "box_xyxy": [round(v, 1) for v in det.box_xyxy],
+                    "center_uv": [round(orient.center_uv[0], 1), round(orient.center_uv[1], 1)],
+                    "obb_points": orient.obb_points.tolist(),
+                    "minor_width_px": orient.minor_width_px,
+                    "aspect_ratio": orient.aspect_ratio,
+                    "image_yaw_rad": round(orient.yaw_rad, 4),
+                    "yaw_rad": round(-orient.yaw_rad, 4),
+                    "yaw_deg": round(math.degrees(-orient.yaw_rad), 1),
+                    "pose_m": [round(x_m, 4), round(y_m, 4), round(z_m, 4)],
+                    "top_z_m": round(z_m, 4),
+                    "grasp_z_m": 0.022,
+                    "occluded_by": None,
+                }
+            )
 
-            # 在调试画面上绘制检测框、OBB 旋转框和夹爪抓取方向线
-            x1, y1, x2, y2 = map(int, det.box_xyxy)
-            cv2.rectangle(vis, (x1, y1), (x2, y2), (16, 200, 80), 2)
-            pts = np.round(orient.obb_points).astype(np.int32)
+        with self._depth_lock:
+            depth_m = self._latest_depth_m.copy() if self._latest_depth_m is not None else None
+
+        occluders = []
+        has_depth = depth_m is not None and depth_m.shape[:2] == frame_bgr.shape[:2]
+        if has_depth:
+            rgbd_scene = self._analyze_rgbd(depth_m, prelim_items)
+            all_items = rgbd_scene["detections"]
+            occluders = rgbd_scene["occluders"]
+        else:
+            all_items = prelim_items
+
+        vis = frame_bgr.copy()
+        # 1. 绘制已知目标检测框与抓取方向
+        for item in all_items:
+            x1, y1, x2, y2 = map(int, item["box_xyxy"])
+            is_occ = item.get("occluded_by") is not None
+            box_col = (0, 140, 255) if is_occ else (16, 200, 80)
+            cv2.rectangle(vis, (x1, y1), (x2, y2), box_col, 2)
+            pts = np.round(np.asarray(item["obb_points"], dtype=np.float32)).astype(np.int32)
             cv2.polylines(vis, [pts], True, (0, 215, 255), 2)
-            cx, cy = int(round(orient.center_uv[0])), int(round(orient.center_uv[1]))
-            dx = int(round(22 * math.cos(orient.yaw_rad)))
-            dy = int(round(22 * math.sin(orient.yaw_rad)))
+            cx, cy = int(round(item["center_uv"][0])), int(round(item["center_uv"][1]))
+            img_yaw = float(item["image_yaw_rad"])
+            dx = int(round(22 * math.cos(img_yaw)))
+            dy = int(round(22 * math.sin(img_yaw)))
             cv2.line(vis, (cx - dx, cy - dy), (cx + dx, cy + dy), (0, 140, 255), 2)
+            px_m, py_m, _ = item["pose_m"]
+            occ_tag = " [OCCLUDED]" if is_occ else ""
             cv2.putText(
                 vis,
-                f"{det.class_name} {det.conf:.2f} ({x_m:.2f},{y_m:+.2f})",
+                f"{item['class_name']} {item['conf']:.2f} ({px_m:.2f},{py_m:+.2f}){occ_tag}",
                 (x1, max(18, y1 - 6)),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.44,
-                (16, 230, 90),
+                0.43,
+                box_col,
+                1,
+                cv2.LINE_AA,
+            )
+
+        # 2. 绘制 RGB-D 深度图检测到的未知压盖/遮挡几何体
+        for occ in occluders:
+            pts = np.round(np.asarray(occ["obb_points"], dtype=np.float32)).astype(np.int32)
+            cv2.polylines(vis, [pts], True, (220, 40, 220), 2)
+            cx, cy = int(round(occ["center_uv"][0])), int(round(occ["center_uv"][1]))
+            img_yaw = float(occ["image_yaw_rad"])
+            dx = int(round(20 * math.cos(img_yaw)))
+            dy = int(round(20 * math.sin(img_yaw)))
+            cv2.line(vis, (cx - dx, cy - dy), (cx + dx, cy + dy), (255, 220, 0), 2)
+            cv2.putText(
+                vis,
+                f"OCC z={occ['top_z_m']*1000:.0f}mm",
+                (max(4, cx - 34), max(16, cy - 12)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (235, 60, 235),
                 1,
                 cv2.LINE_AA,
             )
@@ -138,7 +213,12 @@ class VisionDetectorNode(Node):
         self.all_det_pub.publish(
             String(
                 data=json.dumps(
-                    {"infer_ms": round(res.inference_ms, 2), "detections": all_items},
+                    {
+                        "infer_ms": round(res.inference_ms, 2),
+                        "has_depth": bool(has_depth),
+                        "detections": all_items,
+                        "occluders": occluders,
+                    },
                     ensure_ascii=False,
                 )
             )

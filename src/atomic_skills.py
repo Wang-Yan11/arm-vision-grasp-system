@@ -47,6 +47,13 @@ SKILL_REGISTRY: list[dict[str, Any]] = [
         "preconditions": ["object_grasped"],
         "max_retries": 2,
     },
+    {
+        "skill_name": "clear_occluding_object_to_staging",
+        "display_name": "移除压盖或遮挡几何体至暂存区",
+        "description": "利用 RGB-D 顶层深度切片定位压在目标上方或阻挡下爪的未知几何体，按高层自适应高度抓移至远端清障暂存区。",
+        "preconditions": ["rgbd_occluder_detected", "gripper_open"],
+        "max_retries": 3,
+    },
 ]
 
 

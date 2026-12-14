@@ -1,0 +1,34 @@
+[
+  {
+    "task_id": "TASK_205838_NORM",
+    "scenario": "normal",
+    "status": "SUCCESS",
+    "attempts_used": 1,
+    "reason": "正常黄金路径一次完成",
+    "evidence_dir": null
+  },
+  {
+    "task_id": "TASK_205838_SLIP",
+    "scenario": "slip_recover",
+    "status": "SUCCESS_WITH_RECOVERY",
+    "attempts_used": 2,
+    "reason": "第 1 次滑落后通过重拍重规划在第 2 次自救成功！",
+    "evidence_dir": null
+  },
+  {
+    "task_id": "TASK_205838_LOW_",
+    "scenario": "low_conf_review",
+    "status": "SENT_TO_HUMAN_REVIEW",
+    "attempts_used": 1,
+    "reason": "置信度 0.58 处于中置信区间 [0.4, 0.75)，为安全起见转人工复核",
+    "evidence_dir": "C:\\Users\\wyz47\\Desktop\\gupao\\arm_vision_grasp_system\\outputs\\evidence_packages\\TASK_205838_LOW__low_conf_review"
+  },
+  {
+    "task_id": "TASK_205838_CAME",
+    "scenario": "camera_blackout",
+    "status": "FAILED_ESCALATED_TO_HUMAN",
+    "attempts_used": 3,
+    "reason": "相机画面异常黑屏/断流（亮度 < 5）",
+    "evidence_dir": "C:\\Users\\wyz47\\Desktop\\gupao\\arm_vision_grasp_system\\outputs\\evidence_packages\\TASK_205838_CAME_camera_blackout"
+  }
+]

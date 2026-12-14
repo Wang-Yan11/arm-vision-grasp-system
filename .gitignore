@@ -7,17 +7,24 @@ __pycache__/
 venv/
 .venv/
 
-# 大体积数据集、模型权重与运行输出（GitHub 不传大文件）
+# 大体积原始数据集、训练权重与临时运行输出
+# （保留两个 9.35MB 推理用 ONNX 权重、核心实测 JSON 与验收视频/证据，确保克隆仓库即可开箱复现）
 data/raw/
 data/desktop_objects/
 data/real_desk/
 weights/*.pt
-weights/*.onnx
-outputs/
 runs/
 *.mp4
 *.avi
 *.exe
+
+outputs/*
+!outputs/.gitkeep
+!outputs/*.json
+!outputs/stage7_benchmark_report.png
+!outputs/demo_two_acts_grasp.mp4
+!outputs/ros2_vmware_evidence/
+!outputs/ros2_vmware_evidence/**
 
 # 系统/编辑器临时文件与 PPT 生成中间工作区
 .DS_Store

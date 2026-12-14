@@ -1,0 +1,86 @@
+{
+  "dataset": "real_desk_phone_113_group_split",
+  "train_images": 90,
+  "val_images": 23,
+  "classes": [
+    "tea_pack",
+    "earbud_case",
+    "spray_bottle",
+    "remote_control"
+  ],
+  "overall_metrics": {
+    "precision": 0.9285,
+    "recall": 0.964,
+    "mAP50": 0.9657,
+    "mAP50_95": 0.6279
+  },
+  "per_class_metrics": {
+    "tea_pack": {
+      "precision": 0.9714,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50_95": 0.7098
+    },
+    "earbud_case": {
+      "precision": 0.9613,
+      "recall": 1.0,
+      "mAP50": 1.0,
+      "mAP50_95": 0.6535
+    },
+    "spray_bottle": {
+      "precision": 1.0,
+      "recall": 0.9672,
+      "mAP50": 1.0,
+      "mAP50_95": 0.627
+    },
+    "remote_control": {
+      "precision": 0.7812,
+      "recall": 0.8889,
+      "mAP50": 0.8627,
+      "mAP50_95": 0.5211
+    }
+  },
+  "onnx_alignment_px": {
+    "mean_px": 0.016,
+    "max_px": 0.039,
+    "matched_boxes": 51
+  },
+  "onnx_cpu_speed": {
+    "mean_ms": 33.89,
+    "p50_ms": 36.21,
+    "p95_ms": 41.55,
+    "fps": 29.5
+  },
+  "hardest_val_samples": [
+    {
+      "image": "IMG20261213173158.jpg",
+      "gt_count": 4,
+      "pred_count": 5,
+      "min_conf": 0.513
+    },
+    {
+      "image": "IMG20261213172935.jpg",
+      "gt_count": 4,
+      "pred_count": 4,
+      "min_conf": 0.647
+    },
+    {
+      "image": "IMG20261213172934.jpg",
+      "gt_count": 4,
+      "pred_count": 4,
+      "min_conf": 0.663
+    },
+    {
+      "image": "IMG20261213172936.jpg",
+      "gt_count": 4,
+      "pred_count": 4,
+      "min_conf": 0.68
+    },
+    {
+      "image": "IMG20261213172938.jpg",
+      "gt_count": 4,
+      "pred_count": 4,
+      "min_conf": 0.694
+    }
+  ]
+}

@@ -1,13 +1,15 @@
-"""V2.0 ROS 2 核心执行节点：6-DOF 机械臂抓取 Action 服务器 + 实时键盘遥操作接收端（零仿真真值依赖版）。
+"""V2.1 ROS 2 核心执行节点：6-DOF 机械臂抓取 Action 服务器（支持 RGB-D 自动掀盖清障 + 真机同构双反馈闭环）。
 
-核心工程亮点（100% 真机同构闭环）：
-1. 提供标准 ROS 2 Action `/grasp/pick_and_place`（PickAndPlace.action），支持实时进度反馈与中途取消（Cancel）；
-2. 采用 ReentrantCallbackGroup + MultiThreadedExecutor，确保轨迹执行期间持续刷新视觉与关节状态回调；
-3. 复用主工程 `Kinematics6DOF` + 五次多项式平滑插值 + 工作空间安全软限位 + 置信度三段路由；
-4. 彻底剥离对 Gazebo `/model/*/pose` 上帝视角真值的依赖，改用双传感器真机同构闭环：
-   - 抓起与搬运防滑落校验：基于 `/joint_states` 双指关节反馈宽度（力控闭合未合拢到底 = 稳固夹住工件，合拢到底 = 抓空/滑脱）；
-   - 放后入框闭环校验：机械臂退回无遮挡 HOME 位姿后，由俯拍相机 `/vision/all_detections` 二次视觉检测目标新坐标是否落入分拣框内，未进框自动触发行为树重抓调整！
-5. 同时监听 `/arm/teleop_pose_cmd` 与 `/arm/teleop_gripper_cmd`，支持键盘实时点动 6-DOF 机械臂。
+核心工程亮点（100% 零仿真真值依赖）：
+1. 标准 ROS 2 Action `/grasp/pick_and_place`（PickAndPlace.action），支持实时进度反馈与随时取消（Cancel）；
+2. 采用 ReentrantCallbackGroup + MultiThreadedExecutor，确保轨迹执行期间持续刷新 RGB-D 视觉与关节状态；
+3. 自动解堆叠与反遮挡（RGB-D De-occlusion / Unstacking）：
+   - 半压盖 / 紧贴阻挡：当 RGB-D 检测到目标上方压着未知几何体或双指插指间隙被堵死时，按顶层深度切片定位遮挡物，
+     以高层自适应高度只抓走上层遮挡几何体并移至远端清障暂存区，绝不压撞底层目标；
+   - 完全压盖（100% 遮挡）：当视觉未见目标但 3D 深度图发现桌面上存在双层堆叠/未知压盖几何体时，主动掀开压盖物搜寻目标！
+4. 双传感器真机同构闭环：
+   - 抓起与途中防滑校验：基于 `/joint_states` 双指关节反馈宽度（力控闭合未合拢到底 = 稳固夹住工件）；
+   - 放后入框闭环校验：归位避开遮挡后由俯拍相机检测目标新坐标是否落入分拣框内，偏出则自动补抓！
 """
 
 from __future__ import annotations
@@ -33,6 +35,13 @@ from .path_utils import ensure_project_on_path
 
 JOINT_NAMES = ("joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6")
 HOME_POSE = (0.20, 0.00, 0.24, 0.0)
+# 远端四角清障暂存槽位（严格位于 x>=0.350, |y|>=0.140 暂存屏蔽区内，既不占分拣框也不被重复识别为障碍）
+OBSTACLE_STAGING_SLOTS_M: tuple[tuple[float, float, float], ...] = (
+    (0.385, -0.185, 0.025),
+    (0.385, +0.185, 0.025),
+    (0.362, -0.200, 0.025),
+    (0.362, +0.200, 0.025),
+)
 
 
 class GraspActionServerNode(Node):
@@ -42,6 +51,7 @@ class GraspActionServerNode(Node):
         self.declare_parameter("high_conf_thresh", 0.75)
         self.declare_parameter("low_conf_thresh", 0.40)
         self.declare_parameter("max_retries", 3)
+        self.declare_parameter("max_deocclusion_clears", 3)
         self.declare_parameter("grasp_z_m", 0.022)
         self.declare_parameter("approach_z_m", 0.165)
         self.declare_parameter("min_hold_finger_q_m", 0.0085)
@@ -53,6 +63,7 @@ class GraspActionServerNode(Node):
         self.high_th = float(self.get_parameter("high_conf_thresh").value)
         self.low_th = float(self.get_parameter("low_conf_thresh").value)
         self.max_retries = int(self.get_parameter("max_retries").value)
+        self.max_deocclusion_clears = int(self.get_parameter("max_deocclusion_clears").value)
         self.grasp_z_m = float(self.get_parameter("grasp_z_m").value)
         self.approach_z_m = float(self.get_parameter("approach_z_m").value)
         self.min_hold_finger_q_m = float(self.get_parameter("min_hold_finger_q_m").value)
@@ -95,8 +106,10 @@ class GraspActionServerNode(Node):
         self._current_finger_w = self._gripper_open_m
         self._current_xyz = np.array(HOME_POSE[:3], dtype=np.float64)
         self._latest_detections: list[dict[str, Any]] = []
+        self._latest_occluders: list[dict[str, Any]] = []
         self._latest_det_stamp: float = 0.0
         self._zone_place_count: dict[str, int] = {"left": 0, "right": 0, "center": 0}
+        self._staging_slot_idx: int = 0
 
         self._cb_group = ReentrantCallbackGroup()
 
@@ -108,7 +121,7 @@ class GraspActionServerNode(Node):
         self.finger_r_pub = self.create_publisher(Float64, "/arm/finger_right/cmd_pos", 10)
         self.status_pub = self.create_publisher(String, "/grasp/status", 10)
 
-        # 仅订阅真机同样具备的传感器话题：关节编码器状态 (/joint_states) + 俯拍相机视觉检测 (/vision/all_detections)
+        # 仅订阅真机同样具备的传感器话题：关节编码器状态 (/joint_states) + 俯拍 RGB-D 视觉感知 (/vision/all_detections)
         self.create_subscription(
             JointState, "/joint_states", self._on_joint_states, 10, callback_group=self._cb_group
         )
@@ -133,7 +146,7 @@ class GraspActionServerNode(Node):
             callback_group=self._cb_group,
         )
         self.get_logger().info(
-            "🤖 V2.0 6-DOF 抓取 Action 服务器已就绪（夹爪宽度反馈 + 俯拍视觉入框闭环，零仿真真值依赖）：/grasp/pick_and_place"
+            "🤖 V2.1 6-DOF 抓取 Action 服务器已就绪（RGB-D 自动解堆叠清障 + 夹爪宽度反馈 + 俯拍视觉入框闭环）：/grasp/pick_and_place"
         )
 
     # ------------------------------------------------------------------ 回调
@@ -157,6 +170,7 @@ class GraspActionServerNode(Node):
             payload = json.loads(msg.data)
             with self._lock:
                 self._latest_detections = list(payload.get("detections", []))
+                self._latest_occluders = list(payload.get("occluders", []))
                 self._latest_det_stamp = time.monotonic()
         except Exception:
             pass
@@ -280,7 +294,7 @@ class GraspActionServerNode(Node):
             return
         self._set_gripper(float(msg.data), settle_sec=0.0)
 
-    # ------------------------------------------------------------------ 真机同构传感器闭环校验
+    # ------------------------------------------------------------------ 真机同构传感器闭环与解堆叠
     def _publish_feedback(self, goal_handle, stage: str, progress: float, detail: str) -> None:
         with self._lock:
             xyz = self._current_xyz.copy()
@@ -294,17 +308,124 @@ class GraspActionServerNode(Node):
         goal_handle.publish_feedback(fb)
         self.status_pub.publish(String(data=f"[{stage} {progress:.0f}%] {detail}"))
 
-    def _query_target(self, target_class: str, wait_sec: float = 2.0, min_stamp: float = 0.0) -> dict[str, Any] | None:
+    def _query_scene_for_target(
+        self,
+        target_class: str,
+        wait_sec: float = 2.8,
+        min_stamp: float = 0.0,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """等待归位后刷新的最新 RGB-D 场景帧：若立即看到无遮挡高置信目标则秒返，否则多等 1~2 帧确认是否被遮挡。"""
         deadline = time.monotonic() + wait_sec
+        latest_det: dict[str, Any] | None = None
+        latest_occs: list[dict[str, Any]] = []
+        fresh_seen = 0
+        last_seen_stamp = 0.0
+
         while time.monotonic() < deadline:
             with self._lock:
-                is_after = self._latest_det_stamp > min_stamp
-                fresh = (time.monotonic() - self._latest_det_stamp) < 1.8
-                matched = [d for d in self._latest_detections if d.get("class_name") == target_class]
-            if is_after and fresh and matched:
-                return max(matched, key=lambda d: float(d.get("conf", 0.0)))
-            time.sleep(0.1)
-        return None
+                stamp = self._latest_det_stamp
+                is_after = stamp > min_stamp
+                fresh = (time.monotonic() - stamp) < 1.8
+                dets = list(self._latest_detections)
+                occs = list(self._latest_occluders)
+
+            if is_after and fresh and stamp != last_seen_stamp:
+                last_seen_stamp = stamp
+                fresh_seen += 1
+                latest_occs = occs
+                matched = [d for d in dets if d.get("class_name") == target_class]
+                if matched:
+                    # 优先选未被遮挡且置信度高的目标
+                    unocc = [d for d in matched if d.get("occluded_by") is None]
+                    pool = unocc if unocc else matched
+                    latest_det = max(pool, key=lambda d: float(d.get("conf", 0.0)))
+                    if latest_det.get("occluded_by") is None and float(latest_det.get("conf", 0.0)) >= self.high_th:
+                        return latest_det, latest_occs
+                else:
+                    latest_det = None
+
+                # 若已连续观察 2 帧独立新画面（确认目标被遮挡或被完全盖在底下），立即结束等待进入清障决策
+                if fresh_seen >= 2:
+                    return latest_det, latest_occs
+
+            time.sleep(0.10)
+        return latest_det, latest_occs
+
+    def _pick_best_occluder_to_clear(
+        self,
+        partial_det: dict[str, Any] | None,
+        occluders: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """当目标完全未见（被完全盖住）或因遮挡置信度偏低时，挑选最应掀开的顶层遮挡几何体。"""
+        if not occluders:
+            return None
+        if partial_det is not None:
+            if partial_det.get("occluded_by") is not None:
+                return partial_det["occluded_by"]
+            tx, ty, _ = partial_det["pose_m"]
+            nearby = [o for o in occluders if math.hypot(o["pose_m"][0] - tx, o["pose_m"][1] - ty) <= 0.085]
+            if nearby:
+                return max(nearby, key=lambda o: float(o["top_z_m"]))
+            return None
+        # 目标完全看不见：occluders 已按 (双层堆叠高点 -> 核心桌面区 -> 顶面高度) 排好优先级
+        return occluders[0]
+
+    def _clear_single_occluder(
+        self,
+        occ: dict[str, Any],
+        reason_prefix: str,
+        goal_handle,
+    ) -> tuple[bool, str]:
+        """按 RGB-D 顶层切片算出的 3D 位姿将上层遮挡几何体抓移至远端清障暂存区，不伤及底层目标。"""
+        ox, oy, _ = occ["pose_m"]
+        occ_grasp_z = max(0.022, float(occ.get("grasp_z_m", 0.028)))
+        occ_top_z = float(occ.get("top_z_m", occ_grasp_z + 0.015))
+        oyaw = float(occ.get("yaw_rad", 0.0))
+
+        self._publish_feedback(
+            goal_handle,
+            "CLEARING",
+            25.0,
+            f"{reason_prefix}：抓移顶层遮挡几何体 @ ({ox:.3f}, {oy:+.3f}, 顶高={occ_top_z:.3f}m, 下爪Z={occ_grasp_z:.3f}m)",
+        )
+        ok, msg = self._move_smooth_to(ox, oy, self.approach_z_m, oyaw, duration_s=1.2, goal_handle=goal_handle)
+        if not ok:
+            return False, msg
+
+        ok, msg = self._move_smooth_to(ox, oy, occ_grasp_z, oyaw, duration_s=1.0, goal_handle=goal_handle)
+        if not ok:
+            return False, msg
+
+        self._set_gripper(self._gripper_close_cmd_m, settle_sec=0.60, gentle_steps=1)
+        ok, msg = self._move_smooth_to(ox, oy, self.approach_z_m, oyaw, duration_s=1.0, goal_handle=goal_handle)
+        if not ok:
+            self._set_gripper(self._gripper_open_m, settle_sec=0.2)
+            return False, msg
+
+        hold_chk = self._check_gripper_holding()
+        if not hold_chk.holding:
+            self._set_gripper(self._gripper_open_m, settle_sec=0.25)
+            self._move_smooth_to(*HOME_POSE, duration_s=0.9, goal_handle=goal_handle)
+            return False, "SLIPPED"
+
+        sx_dump, sy_dump, sz_dump = OBSTACLE_STAGING_SLOTS_M[self._staging_slot_idx % len(OBSTACLE_STAGING_SLOTS_M)]
+        self._publish_feedback(
+            goal_handle,
+            "CLEARING",
+            30.0,
+            f"已夹起遮挡几何体 (内距={hold_chk.inner_gap_mm:.1f}mm)，移送至清障暂存区 ({sx_dump:.2f}, {sy_dump:+.2f})",
+        )
+        ok, msg = self._move_smooth_to(sx_dump, sy_dump, self.approach_z_m, oyaw, duration_s=1.6, goal_handle=goal_handle)
+        if not ok:
+            self._set_gripper(self._gripper_open_m, settle_sec=0.2)
+            return False, msg
+
+        self._move_smooth_to(sx_dump, sy_dump, sz_dump, oyaw, duration_s=1.1, goal_handle=goal_handle)
+        time.sleep(0.12)
+        self._set_gripper(self._gripper_open_m, settle_sec=0.30, gentle_steps=2)
+        self._move_smooth_to(sx_dump, sy_dump, self.approach_z_m, oyaw, duration_s=0.8, goal_handle=goal_handle)
+        self._staging_slot_idx += 1
+        return True, "CLEARED"
 
     def _check_gripper_holding(self):
         """基于 /joint_states 夹爪双指反馈宽度检验是否稳固夹住物体（未合拢到底 = 夹住物体）。"""
@@ -354,7 +475,6 @@ class GraspActionServerNode(Node):
                 return chk
             if chk.detected:
                 outside_frames += 1
-                # 连续 2 帧独立新画面均确认目标落于框外，立刻返回失败触发重抓
                 if outside_frames >= 2:
                     return chk
             time.sleep(0.10)
@@ -372,12 +492,12 @@ class GraspActionServerNode(Node):
 
     # ------------------------------------------------------------------ Action 主循环
     def _execute_pick_and_place(self, goal_handle) -> PickAndPlace.Result:
-        """通过主工程标准行为树引擎 (Timeout -> Retry -> Sequence + Fallback) 执行闭环抓取。"""
+        """通过主工程标准行为树引擎 (Timeout -> Retry -> Sequence + Fallback) 执行自动清障与闭环抓取。"""
         ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator = self._bt_classes
         target_class = goal_handle.request.target_class or "red_block"
         sort_zone = goal_handle.request.sort_zone or "left"
         sort_x, sort_y, _ = self._sort_zones.get(sort_zone, self._sort_zones["left"])
-        task_timeout_s = max(float(self._cfg["decision"]["task_timeout_sec"]) * self.max_retries, 75.0)
+        task_timeout_s = max(float(self._cfg["decision"]["task_timeout_sec"]) * (self.max_retries + 2), 110.0)
 
         bb = Blackboard(
             {
@@ -386,6 +506,7 @@ class GraspActionServerNode(Node):
                 "final_status": "FAILED_ESCALATED_TO_HUMAN",
                 "lifted_height_m": 0.0,
                 "grip_gap_mm": 0.0,
+                "occluders_cleared": 0,
                 "message": f"已重试 {self.max_retries} 次仍未完成 {target_class} 抓放闭环，机械臂已安全归位！",
             },
             verbose=False,
@@ -399,28 +520,72 @@ class GraspActionServerNode(Node):
                 return True
             return False
 
-        def _act_home_and_detect(b: Any) -> Any:
-            if _check_cancel():
-                return Status.FAILURE
+        def _act_home_detect_and_deocclude(b: Any) -> Any:
             attempt = int(b.get("attempt", 1))
-            self._publish_feedback(
-                goal_handle, "DETECTING", 10.0, f"第 {attempt}/{self.max_retries} 次尝试：归位观察桌面 {target_class}"
-            )
-            self._set_gripper(self._gripper_open_m, settle_sec=0.25)
-            _, msg = self._move_smooth_to(*HOME_POSE, duration_s=0.9, goal_handle=goal_handle)
-            if msg == "CANCELED":
-                b.set("final_status", "CANCELED")
-                b.set("message", "归位阶段任务已取消")
-                b.set("abort_retry", True)
-                return Status.FAILURE
-            time.sleep(0.15)
-            obs_after = time.monotonic() if attempt > 1 else 0.0
-            det = self._query_target(target_class, wait_sec=2.8, min_stamp=obs_after)
-            if det is None:
-                self._publish_feedback(goal_handle, "RECOVERING", 20.0, f"未在相机画面中发现 {target_class}，准备重试")
-                return Status.FAILURE
-            b.set("det", det)
-            return Status.SUCCESS
+            clears_this_attempt = 0
+
+            while True:
+                if _check_cancel():
+                    return Status.FAILURE
+
+                self._publish_feedback(
+                    goal_handle,
+                    "DETECTING",
+                    10.0,
+                    f"第 {attempt}/{self.max_retries} 次尝试：归位通过俯拍 RGB-D 观察桌面 {target_class}",
+                )
+                self._set_gripper(self._gripper_open_m, settle_sec=0.25)
+                _, msg = self._move_smooth_to(*HOME_POSE, duration_s=0.9, goal_handle=goal_handle)
+                if msg == "CANCELED":
+                    b.set("final_status", "CANCELED")
+                    b.set("message", "归位阶段任务已取消")
+                    b.set("abort_retry", True)
+                    return Status.FAILURE
+
+                time.sleep(0.20)  # 排空机械臂移动期间在推理管道中的残影旧帧
+                obs_after = time.monotonic() if (attempt > 1 or clears_this_attempt > 0) else 0.0
+                det, occluders = self._query_scene_for_target(target_class, wait_sec=2.8, min_stamp=obs_after)
+
+                total_cleared = int(b.get("occluders_cleared", 0))
+                # 1. 半压盖 / 紧贴阻挡：已检出目标，但 RGB-D 判定其上方压着几何体或双指插指间隙被堵死
+                if det is not None and det.get("occluded_by") is not None and total_cleared < self.max_deocclusion_clears:
+                    occ = det["occluded_by"]
+                    clears_this_attempt += 1
+                    ok_clr, clr_msg = self._clear_single_occluder(
+                        occ, f"检测到 {target_class} 被几何体局部压挡 (清障 #{total_cleared + 1})", goal_handle
+                    )
+                    if clr_msg == "CANCELED":
+                        b.set("final_status", "CANCELED")
+                        b.set("message", "清障阶段任务已取消")
+                        b.set("abort_retry", True)
+                        return Status.FAILURE
+                    if ok_clr:
+                        b.set("occluders_cleared", total_cleared + 1)
+                    continue
+
+                # 2. 完全压盖 / 重度遮挡：画面未见目标（或置信度因遮挡偏低），且 3D 深度图发现可疑压盖几何体
+                if (det is None or float(det.get("conf", 0.0)) < self.high_th) and occluders and total_cleared < self.max_deocclusion_clears:
+                    occ = self._pick_best_occluder_to_clear(det, occluders)
+                    if occ is not None:
+                        clears_this_attempt += 1
+                        ok_clr, clr_msg = self._clear_single_occluder(
+                            occ, f"未见完整 {target_class}，主动掀开可疑压盖物搜寻 (清障 #{total_cleared + 1})", goal_handle
+                        )
+                        if clr_msg == "CANCELED":
+                            b.set("final_status", "CANCELED")
+                            b.set("message", "清障阶段任务已取消")
+                            b.set("abort_retry", True)
+                            return Status.FAILURE
+                        if ok_clr:
+                            b.set("occluders_cleared", total_cleared + 1)
+                        continue
+
+                if det is None:
+                    self._publish_feedback(goal_handle, "RECOVERING", 20.0, f"未在相机画面中发现 {target_class}，准备重试")
+                    return Status.FAILURE
+
+                b.set("det", det)
+                return Status.SUCCESS
 
         def _act_route(b: Any) -> Any:
             conf = float(b.get("det")["conf"])
@@ -438,6 +603,7 @@ class GraspActionServerNode(Node):
         def _act_pick_and_verify(b: Any) -> Any:
             det = b.get("det")
             tx, ty, _ = det["pose_m"]
+            target_grasp_z = max(0.022, float(det.get("grasp_z_m", self.grasp_z_m)))
             yaw_rad = float(det.get("yaw_rad", 0.0))
             b.set("grasp_yaw_rad", yaw_rad)
             conf = float(det["conf"])
@@ -445,8 +611,8 @@ class GraspActionServerNode(Node):
             self._publish_feedback(
                 goal_handle,
                 "APPROACHING",
-                35.0,
-                f"锁定 {target_class} (conf={conf:.2f}) @ ({tx:.3f}, {ty:+.3f}), yaw={math.degrees(yaw_rad):+.1f}°",
+                38.0,
+                f"锁定 {target_class} (conf={conf:.2f}) @ ({tx:.3f}, {ty:+.3f}, graspZ={target_grasp_z:.3f}m), yaw={math.degrees(yaw_rad):+.1f}°",
             )
             ok, msg = self._move_smooth_to(tx, ty, self.approach_z_m, yaw_rad, duration_s=1.3, goal_handle=goal_handle)
             if not ok:
@@ -455,8 +621,8 @@ class GraspActionServerNode(Node):
                 b.set("abort_retry", True)
                 return Status.FAILURE
 
-            self._publish_feedback(goal_handle, "GRASPING", 55.0, f"缓降至 Z={self.grasp_z_m:.3f}m 并执行力限幅柔顺闭合")
-            ok, msg = self._move_smooth_to(tx, ty, self.grasp_z_m, yaw_rad, duration_s=1.0, goal_handle=goal_handle)
+            self._publish_feedback(goal_handle, "GRASPING", 55.0, f"缓降至 Z={target_grasp_z:.3f}m 并执行力限幅柔顺闭合")
+            ok, msg = self._move_smooth_to(tx, ty, target_grasp_z, yaw_rad, duration_s=1.0, goal_handle=goal_handle)
             if not ok:
                 b.set("final_status", "CANCELED" if msg == "CANCELED" else "SAFETY_BLOCKED")
                 b.set("message", msg)
@@ -493,7 +659,7 @@ class GraspActionServerNode(Node):
         def _act_fallback_release(b: Any) -> Any:
             if not b.get("abort_retry", False):
                 self._set_gripper(self._gripper_open_m, settle_sec=0.25)
-            return Status.FAILURE  # 交由外层 RetryDecorator 触发下一轮重拍重抓
+            return Status.FAILURE
 
         def _act_place_and_home(b: Any) -> Any:
             slot_idx = self._zone_place_count.get(sort_zone, 0) % 3
@@ -502,7 +668,6 @@ class GraspActionServerNode(Node):
             place_z_m = max(0.022, self.grasp_z_m + 0.001)
             place_yaw = float(b.get("grasp_yaw_rad", 0.0))
 
-            # 搬运前基于夹爪宽度反馈复核是否滑脱
             pre_hold = self._check_gripper_holding()
             if not pre_hold.holding:
                 b.set("lifted_height_m", 0.0)
@@ -531,7 +696,6 @@ class GraspActionServerNode(Node):
                     b.set("abort_retry", True)
                 return Status.FAILURE
 
-            # 到达分拣区上方准备下探前，再次复核夹爪是否因途中滑落而合拢到底
             transit_hold = self._check_gripper_holding()
             if not transit_hold.holding:
                 b.set("lifted_height_m", 0.0)
@@ -549,7 +713,6 @@ class GraspActionServerNode(Node):
             self._set_gripper(self._gripper_open_m, settle_sec=0.35, gentle_steps=2)
             self._move_smooth_to(px_drop, sort_y, self.approach_z_m, place_yaw, duration_s=0.9, goal_handle=goal_handle)
 
-            # 先退回安全无遮挡 HOME 位姿，再执行俯拍相机二次视觉入框闭环校验
             self._publish_feedback(
                 goal_handle, "HOMING", 92.0, "退回无遮挡 Home 观察位，执行俯拍相机二次视觉入框复验"
             )
@@ -560,7 +723,7 @@ class GraspActionServerNode(Node):
                 b.set("abort_retry", True)
                 return Status.FAILURE
 
-            time.sleep(0.20)  # 排空机械臂移动期间在推理管道中的残影旧帧
+            time.sleep(0.20)
             obs_after = time.monotonic()
             vis_chk = self._verify_sort_box_by_camera(
                 target_class=target_class,
@@ -586,11 +749,13 @@ class GraspActionServerNode(Node):
 
             self._zone_place_count[sort_zone] = self._zone_place_count.get(sort_zone, 0) + 1
             attempt = int(b.get("attempt", 1))
+            cleared_n = int(b.get("occluders_cleared", 0))
             grip_gap = float(b.get("grip_gap_mm", 0.0))
-            b.set("final_status", "SUCCESS_WITH_RECOVERY" if attempt > 1 else "SUCCESS")
+            clear_note = f" | 自动清障={cleared_n}件" if cleared_n > 0 else ""
+            b.set("final_status", "SUCCESS_WITH_RECOVERY" if (attempt > 1 or cleared_n > 0) else "SUCCESS")
             b.set(
                 "message",
-                f"抓放与俯拍视觉入框校验通过！目标={target_class} -> {sort_zone} | "
+                f"抓放与俯拍视觉入框校验通过！目标={target_class} -> {sort_zone}{clear_note} | "
                 f"夹爪反馈内距={grip_gap:.1f}mm | 视觉落点偏差={vis_chk.offset_mm:.1f}mm | 尝试 {attempt} 次",
             )
             return Status.SUCCESS
@@ -602,7 +767,7 @@ class GraspActionServerNode(Node):
                 Sequence(
                     "GazeboMainGraspSeq",
                     [
-                        ActionLeaf("HomeAndDetect", _act_home_and_detect),
+                        ActionLeaf("HomeDetectAndDeocclude", _act_home_detect_and_deocclude),
                         ActionLeaf("ConfidenceRouter", _act_route),
                         Fallback(
                             "PickOrFallbackRelease",

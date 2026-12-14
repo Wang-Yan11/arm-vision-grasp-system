@@ -64,6 +64,7 @@ def test_world_bridge_and_gazebo_calib() -> None:
         "/clock",
         "/joint_states",
         "/camera/color/image_raw",
+        "/camera/depth/image_raw",
         "/camera/camera_info",
         "/arm/joint_1/cmd_pos",
         "/arm/joint_6/cmd_pos",
@@ -103,9 +104,16 @@ def test_all_ros2_scripts_syntax_and_spawner_logic() -> None:
     import sys
 
     sys.path.insert(0, str(PKG_DIR))
-    from arm_vision_grasp_ros2.spawn_random_scene import WORKPIECE_SPECS, build_workpiece_sdf, sample_non_overlapping_poses
+    from arm_vision_grasp_ros2.spawn_random_scene import (
+        OCCLUDER_SPECS,
+        REAL_DESK_SPECS,
+        WORKPIECE_SPECS,
+        build_workpiece_sdf,
+        sample_non_overlapping_poses,
+        sample_random_occluder_poses,
+    )
 
-    for spec in WORKPIECE_SPECS:
+    for spec in WORKPIECE_SPECS + OCCLUDER_SPECS:
         ET.fromstring(build_workpiece_sdf(spec))
     poses = sample_non_overlapping_poses(WORKPIECE_SPECS, seed=42, randomize=True)
     assert len(poses) == 4
@@ -113,6 +121,13 @@ def test_all_ros2_scripts_syntax_and_spawner_logic() -> None:
         for j in range(i + 1, len(poses)):
             d = math.hypot(poses[i][1] - poses[j][1], poses[i][2] - poses[j][2])
             assert d >= 0.095, f"随机工件距离过近：{d:.3f}m"
+
+    real_poses = sample_non_overlapping_poses(REAL_DESK_SPECS, seed=7, randomize=True)
+    for mode_occ in ("random", "full", "half"):
+        occ_poses = sample_random_occluder_poses(real_poses, seed=7, num_occluders=2, occlude_mode=mode_occ)
+        assert len(occ_poses) == 2
+        for occ_spec, ox, oy, oz, _, _ in occ_poses:
+            assert 0.16 <= ox <= 0.42 and -0.16 <= oy <= 0.16 and oz >= 0.015
 
     # 测试实拍桌面贴图转换工具
     with tempfile.TemporaryDirectory() as tmp:
@@ -153,7 +168,8 @@ def test_control_loop_zero_ground_truth_leakage() -> None:
 
     xacro_src = (PKG_DIR / "urdf" / "desktop_arm_6dof.urdf.xacro").read_text(encoding="utf-8")
     assert "gz_gripper_force_controller" in xacro_src, "URDF 双指夹爪应启用力限幅柔顺控制宏 gz_gripper_force_controller"
-    print("[PASS] 控制链路零 /model/*/pose 真值依赖 + 力控夹爪宽度反馈 + 俯拍视觉入框闭环红线校验通过！")
+    assert "overhead_depth_camera" in xacro_src, "URDF 应配置同光心俯拍深度相机 overhead_depth_camera"
+    print("[PASS] 控制链路零 /model/*/pose 真值依赖 + RGB-D 深度感知 + 力控夹爪宽度反馈 + 俯拍视觉入框闭环红线校验通过！")
 
 
 if __name__ == "__main__":
