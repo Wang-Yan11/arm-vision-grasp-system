@@ -25,7 +25,7 @@
   gz_type_name: gz.msgs.CameraInfo
   direction: GZ_TO_ROS
 
-# 4 类 3D 工件的真实物理世界位姿（用于实时验证抓起高度 z 与分拣落点精度）
+# 4 类 3D 工件的真实物理世界位姿（仅供 gazebo_physics_benchmark 独立评测裁判使用，控制节点零依赖）
 - ros_topic_name: /model/red_block/pose
   gz_topic_name: /model/red_block/pose
   ros_type_name: geometry_msgs/msg/Pose

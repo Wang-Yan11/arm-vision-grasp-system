@@ -160,7 +160,7 @@ def draw_v2_architecture() -> Path:
 
     _box(ax, 0.562, 0.534, 0.180, 0.122,
          "标准行为树引擎 (BT)",
-         "Timeout -> Retry(<=3) ->\nSequence + Fallback 自救\n置信度三段路由防盲抓",
+         "Timeout -> Retry(<=3) ->\nSequence + Fallback 自救\n夹爪宽度防滑 + 视觉入框复验",
          "#FFFFFF", "#EA580C", body_fs=8.1)
     _box(ax, 0.768, 0.534, 0.180, 0.122,
          "SafeArmWrapper 安全红线",
@@ -196,18 +196,18 @@ def draw_v2_architecture() -> Path:
 
     _box(ax, 0.064, 0.048, 0.326, 0.208,
          "Gazebo Harmonic 3D 物理仿真世界",
-         "1:1 六轴机械臂 URDF + 高摩擦双指夹爪\n"
+         "1:1 六轴机械臂 URDF + 力限幅高摩擦双指夹爪\n"
          "隐式速度约束位置控制 (消除腕部小惯量抖振)\n"
          "实拍原木书桌贴图 + 4 样数字孪生物体 (茶包/遥控器等)\n"
-         "物理抬升高度校验 (z >= 8cm) -> 滑落触发 BT 自救\n"
+         "夹爪宽度反馈 + 俯拍视觉入框校验 (零真值泄露)\n"
          "12 轮随机物理测试: 抓起率 83.3% / 放稳率 75.0%",
          "#FFFFFF", "#6D28D9", body_fs=8.0)
     _box(ax, 0.436, 0.048, 0.264, 0.208,
          "ros_gz_bridge (20 路双向桥接枢纽)",
-         "/clock, /joint_states (381.8 Hz 实时闭环)\n"
+         "/clock, /joint_states (381.8 Hz 含双指宽度)\n"
          "/camera/color/image_raw & camera_info\n"
          "/arm/joint_1..6 & finger_l/r/cmd_pos\n"
-         "/model/<obj>/pose 真实物理位姿真值\n"
+         "/model/<obj>/pose (仅供独立评测裁判)\n"
          "robot_state_publisher 10 节点 TF2 树",
          "#FFFFFF", "#7C3AED", body_fs=8.0)
     _box(ax, 0.746, 0.048, 0.202, 0.208,
@@ -228,11 +228,11 @@ def draw_v2_architecture() -> Path:
         [(0.464, 0.264), (0.464, 0.324), (0.022, 0.324), (0.022, 0.595), (0.056, 0.595)],
         label="RGB图像\n(BestEffort)", col="#059669", lpos=(0.240, 0.324),
     )
-    # 3) ros_gz_bridge -> BT physical height z feedback straight up center gutter middle lane (x=0.514)
+    # 3) ros_gz_bridge -> BT gripper finger width feedback straight up center gutter middle lane (x=0.514)
     _polyline_arrow(
         ax,
         [(0.514, 0.264), (0.514, 0.600), (0.554, 0.600)],
-        label="物理高度 z\n(滑落触发重试)", col="#DC2626", lpos=(0.514, 0.324),
+        label="夹爪宽度反馈\n(滑落触发重试)", col="#DC2626", lpos=(0.514, 0.324),
     )
     # 4) Kinematics6DOF -> ros_gz_bridge 8-joint commands straight down at x=0.640
     _arrow(

@@ -29,7 +29,7 @@ from arm_vision_grasp_interfaces.action import PickAndPlace
 STEP_M = 0.015
 YAW_STEP_RAD = math.radians(10.0)
 GRIPPER_OPEN = 0.038
-GRIPPER_CLOSE = 0.011
+GRIPPER_CLOSE = 0.002
 
 BANNER = """
 ====================================================================

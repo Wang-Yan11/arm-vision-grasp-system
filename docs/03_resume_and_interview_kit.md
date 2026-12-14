@@ -10,7 +10,7 @@
 **六轴桌面机械臂视觉感知与容错抓取闭环系统（独立开发 | ROS 2 Jazzy + Gazebo Harmonic + ONNX）**
 - **系统架构**：搭建「真实世界感知 + Gazebo Harmonic 3D 物理仿真」双闭环视觉抓取系统，设计 `ArmInterface` 硬件抽象与工作空间安全软限位（`SafeArmWrapper`），通过自定义 ROS 2 Action（`/grasp/pick_and_place`）实现多步中文指令编排、键盘遥操作与任务中断恢复。
 - **真实数据集与轻量部署**：手机实拍 4 类日常桌面物体（茶包、蓝牙耳机盒、透明喷雾瓶、空调遥控器，覆盖杂物干扰、强阴影与叠压遮挡）167 张原图；设计同秒连拍去重（去重 49 张）+ Human-in-the-Loop 半自动预标注 + 6 秒场景分组防泄露切分（90 训 / 23 验），微调 `YOLO26n` 达成 **mAP@50 = 96.6%、mAP@50-95 = 62.8%**；导出纯 CPU **ONNX Runtime** 引擎（零 PyTorch 运行时依赖），定位并修复 `rect=True` 预处理不一致问题，将 PyTorch/ONNX 框对齐误差从 `16.57 px` 压降至 **`0.016 px`**（CPU 推理 ~30 ms），结合 `LatestFrameSlot` 丢旧保新队列将过载视频流帧龄 P95 降低 **10.3×**（`806.9 ms → 78.6 ms`）。
-- **运动学、行为树与 3D 物理闭环**：从零实现与 Gazebo URDF 1:1 对齐的 **6-DOF 正逆运动学（解析初值 + DLS 雅可比，误差 `< 0.5 mm`）**、五次多项式平滑轨迹插值及基于 OBB 最小外接矩形的 2D 抓取偏航角 `yaw` 估计；构建标准行为树引擎（`Timeout/Retry/Sequence/Fallback + Blackboard`）与置信度三段路由，接入 Gazebo 原生 `PosePublisher` 物理抬升高度校验，定位并解决腕部小惯量关节离散 PD 抖振问题（`18.1 mm` 偏移归零）。在 12 轮随机 3D 物理抓取测试中，物理抓起率 **83.3%**，行为树自救将放稳成功率从 `66.7%` 提升至 **`75.0%`**，平均落点误差 **`14.6 mm`**。
+- **运动学、行为树与 3D 物理闭环**：从零实现与 Gazebo URDF 1:1 对齐的 **6-DOF 正逆运动学（解析初值 + DLS 雅可比，误差 `< 0.5 mm`）**、五次多项式平滑轨迹插值及基于 OBB 最小外接矩形的 2D 抓取偏航角 `yaw` 估计；构建标准行为树引擎（`Timeout/Retry/Sequence/Fallback + Blackboard`）与置信度三段路由，设计**零仿真真值依赖的真机同构闭环（力控夹爪关节反馈宽度防抓空/滑落 + 俯拍相机二次视觉入框复验）**，定位并解决腕部小惯量关节离散 PD 抖振问题（`18.1 mm` 偏移归零）。在 12 轮随机 3D 物理抓取独立评测中，物理抓起率 **83.3%**，行为树自救将放稳成功率从 `66.7%` 提升至 **`75.0%`**，平均落点误差 **`14.6 mm`**。
 
 ---
 
@@ -32,7 +32,7 @@
 - **高分回答**：机械臂控制关心的是**桌面此刻的最新状态**，而不是 1 秒前的历史帧。当相机 30 FPS（33.3 ms/帧）快于边缘端推理耗时时，FIFO 队列会不断积压旧帧导致帧龄线性雪崩（实测 45 帧时 P95 就涨到 `806.9 ms`）；换成容量为 1 的 `LatestFrameSlot` 后，新帧直接覆盖未消费的旧帧，过载时主动丢弃旧帧，把 P95 帧龄死死锁在 `78.6 ms`（降幅 10.3×）。
 
 ### Q6：ROS 2 里为什么用 Action 而不是只用 Service？你在 Action Server 里注意了什么并发坑？
-- **高分回答**：抓取是一个耗时 10~20 秒的长时任务，Service 是同步阻塞的，无法实时回报当前处于「检测/下降/抬升/自救」哪个阶段，也不能中途急停取消。换成自定义 `PickAndPlace.action` 后，客户端既能收到实时进度 Feedback，按 `Ctrl+C` 还能触发 Cancel 安全抬臂。工程上最关键的是用 **`ReentrantCallbackGroup + MultiThreadedExecutor`**，否则阻塞的 `execute_callback` 会饿死 `/joint_states`、`/vision/all_detections` 和 `/model/*/pose` 回调，导致闭环到位确认和取消信号全部失效。
+- **高分回答**：抓取是一个耗时 10~20 秒的长时任务，Service 是同步阻塞的，无法实时回报当前处于「检测/下降/抬升/自救」哪个阶段，也不能中途急停取消。换成自定义 `PickAndPlace.action` 后，客户端既能收到实时进度 Feedback，按 `Ctrl+C` 还能触发 Cancel 安全抬臂。工程上最关键的是用 **`ReentrantCallbackGroup + MultiThreadedExecutor`**，否则阻塞的 `execute_callback` 会饿死 `/joint_states`（含双指宽度反馈）和 `/vision/all_detections`（俯拍二次视觉入框复验）回调，导致闭环到位确认、滑落检测和取消信号全部失效。
 
 ### Q7：ROS 2 相机图像订阅为什么必须用 `qos_profile_sensor_data`？
 - **高分回答**：ROS 2 默认订阅 QoS 是 `Reliable`，而真实相机驱动（如 RealSense）常以 `Best Effort` 发布图像。根据 DDS 兼容性规则，Publisher `Best Effort` + Subscriber `Reliable` 会静默断联不报错；而把订阅端设为 `qos_profile_sensor_data`（`Best Effort`）可以同时兼容 `Best Effort` 相机与 `Reliable` 的 `ros_gz_bridge`。

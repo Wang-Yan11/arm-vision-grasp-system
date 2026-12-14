@@ -46,7 +46,7 @@
   │ -> 置信度三段路由 (高自动 / 中复核 / 低重试)                              │
   │ -> SafeArmWrapper 工作空间防撞软限位 (X/Y/Z 越界硬急停)                   │
   │ -> Kinematics6DOF (解析初值 + DLS 雅可比 <0.5mm + 五次多项式平滑插值)    │
-  │ -> Gazebo Harmonic 3D 物理执行 (隐式速度约束控制 + /model/*/pose 高度复验)│
+  │ -> Gazebo Harmonic 3D 物理执行 (力限幅夹爪宽度反馈 + 俯拍视觉入框复验) │
   └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -85,6 +85,7 @@ arm_vision_grasp_system/
 │   ├── behavior_tree.py                # 标准行为树引擎（Sequence/Fallback/Retry/Timeout + Blackboard）
 │   ├── atomic_skills.py                # 4 项标准化原子技能 + 置信度三段路由 + SKILL_REGISTRY
 │   ├── task_planner.py                 # 中文/LLM 多步任务编排器（动态校验 SKILL_REGISTRY）
+│   ├── grasp_feedback_verifier.py      # 真机同构闭环校验（夹爪反馈宽度防抓空/滑落 + 俯拍视觉入框复验）
 │   ├── grasp_behavior_tree.py          # 抓取任务行为树装配与命令行中文控制入口
 │   ├── train_and_export.py             # 仿真数据集微调与 ONNX 对齐导出
 │   ├── train_real_desk.py              # 真实实拍桌面集微调、ONNX 对齐与逐类误差分析
@@ -106,10 +107,10 @@ arm_vision_grasp_system/
 │       ├── launch/{gazebo_grasp_sim.launch.py, grasp_system.launch.py}
 │       └── arm_vision_grasp_ros2/
 │           ├── vision_detector_node.py           # BestEffort QoS 订阅 + ONNX + OBB + 调试图发布
-│           ├── grasp_action_server_node.py       # MultiThreaded Action Server + 闭环到位 + 物理高度复验
+│           ├── grasp_action_server_node.py       # MultiThreaded Action Server + 夹爪宽度防滑 + 俯拍视觉入框闭环
 │           ├── keyboard_arm_teleop_node.py       # 终端免回车 6-DOF 键盘点动 + 一键自主抓取
 │           ├── nl_command_node.py                # 中文打字指挥台 -> ActionClient 实时进度反馈
-│           ├── spawn_random_scene.py             # 带 PosePublisher 的 3D 刚体随机场景生成器
+│           ├── spawn_random_scene.py             # 带 PosePublisher (供独立裁判评测) 的 3D 刚体随机场景生成器
 │           └── gazebo_physics_benchmark.py       # 多轮随机 Gazebo 3D 物理抓取自动化 Benchmark
 ├── tests/                              # 10 个自动化单元测试与离线安检脚本
 ├── docs/                               # 需求规格、V2.0 验收报告与简历面试话术包

@@ -125,9 +125,41 @@ def test_all_ros2_scripts_syntax_and_spawner_logic() -> None:
     print("[PASS] 全部 11 个 ROS 2/Gazebo 脚本语法、随机 3D 工件 SDF 与实拍桌面贴图工具全部通过！")
 
 
+def test_control_loop_zero_ground_truth_leakage() -> None:
+    """架构红线校验：控制链路严禁订阅 /model/*/pose 真值（仅允许评测脚本订阅），且必须启用力控夹爪与视觉入框校验。"""
+    ctrl_src = (PKG_DIR / "arm_vision_grasp_ros2" / "grasp_action_server_node.py").read_text(encoding="utf-8")
+    ctrl_tree = ast.parse(ctrl_src)
+
+    # 收集所有文档字符串节点以便仅对可执行代码常量做红线扫描
+    docstring_nodes: set[int] = set()
+    for node in ast.walk(ctrl_tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                docstring_nodes.add(id(first.value))
+
+    code_strings = [
+        node.value
+        for node in ast.walk(ctrl_tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_nodes
+    ]
+    leaked = [s for s in code_strings if "/model/" in s]
+    assert not leaked, f"[架构红线拦截] 控制节点可执行代码仍存在仿真真值话题引用：{leaked}"
+    assert "OBJECT_GRIP_POS_M" not in ctrl_src, "[架构红线拦截] 控制节点不应硬编码各物体闭合行程字典 OBJECT_GRIP_POS_M"
+    assert "verify_gripper_holding" in ctrl_src and "verify_visual_in_sort_zone" in ctrl_src
+
+    bench_src = (PKG_DIR / "arm_vision_grasp_ros2" / "gazebo_physics_benchmark.py").read_text(encoding="utf-8")
+    assert "/model/" in bench_src and "episode_peak_z" in bench_src, "独立评测脚本应保留 /model/*/pose 真值裁判订阅"
+
+    xacro_src = (PKG_DIR / "urdf" / "desktop_arm_6dof.urdf.xacro").read_text(encoding="utf-8")
+    assert "gz_gripper_force_controller" in xacro_src, "URDF 双指夹爪应启用力限幅柔顺控制宏 gz_gripper_force_controller"
+    print("[PASS] 控制链路零 /model/*/pose 真值依赖 + 力控夹爪宽度反馈 + 俯拍视觉入框闭环红线校验通过！")
+
+
 if __name__ == "__main__":
     test_action_interface_package()
     test_urdf_matches_kinematics_1_to_1()
     test_world_bridge_and_gazebo_calib()
     test_all_ros2_scripts_syntax_and_spawner_logic()
+    test_control_loop_zero_ground_truth_leakage()
     print("\n🎉 V2.0 Phase 2 Gazebo Harmonic 3D 仿真工程离线全检通过！可直接进 VMware 编译运行！")

@@ -209,14 +209,14 @@
     <xacro:box_inertial m="0.14" x="0.032" y="0.110" z="0.022" oz="0.056"/>
   </link>
 
-  <!-- 左指（沿 +Y 方向平移开合：0=闭合，0.042=最大张开 88mm） -->
+  <!-- 左指（沿 +Y 方向平移开合：0=闭合，0.042=最大张开 88mm；力限幅柔顺夹持以支持宽度反馈检测） -->
   <joint name="finger_left_joint" type="prismatic">
     <parent link="gripper_base_link"/>
     <child link="finger_left_link"/>
     <origin xyz="0 0.008 0.095" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
-    <limit lower="0.0" upper="0.042" effort="18.0" velocity="0.25"/>
-    <dynamics damping="0.5" friction="0.05"/>
+    <limit lower="0.0" upper="0.042" effort="8.0" velocity="0.25"/>
+    <dynamics damping="3.5" friction="0.03"/>
   </joint>
   <link name="finger_left_link">
     <visual>
@@ -228,7 +228,7 @@
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry><box size="0.024 0.012 0.062"/></geometry>
     </collision>
-    <xacro:box_inertial m="0.04" x="0.024" y="0.012" z="0.062"/>
+    <xacro:box_inertial m="0.06" x="0.024" y="0.012" z="0.062"/>
   </link>
 
   <!-- 右指（沿 -Y 方向镜像开合） -->
@@ -237,8 +237,8 @@
     <child link="finger_right_link"/>
     <origin xyz="0 -0.008 0.095" rpy="0 0 0"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="0.0" upper="0.042" effort="18.0" velocity="0.25"/>
-    <dynamics damping="0.5" friction="0.05"/>
+    <limit lower="0.0" upper="0.042" effort="8.0" velocity="0.25"/>
+    <dynamics damping="3.5" friction="0.03"/>
   </joint>
   <link name="finger_right_link">
     <visual>
@@ -250,7 +250,7 @@
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry><box size="0.024 0.012 0.062"/></geometry>
     </collision>
-    <xacro:box_inertial m="0.04" x="0.024" y="0.012" z="0.062"/>
+    <xacro:box_inertial m="0.06" x="0.024" y="0.012" z="0.062"/>
   </link>
 
   <!-- 虚拟指尖 TCP 坐标系（精确距离腕关节 d_tool = 0.12 m） -->
@@ -318,7 +318,7 @@
     </sensor>
   </gazebo>
 
-  <!-- 6 个旋转关节 + 2 个夹爪平移关节：采用隐式速度约束模式 (use_velocity_commands=true)，
+  <!-- 6 个机械臂旋转关节：采用隐式速度约束模式 (use_velocity_commands=true)，
        彻底消除小惯量腕部关节在 2ms 步长下的离散 PID 高频抖振与重力下垂，实现毫米级稳态跟踪！ -->
   <xacro:macro name="gz_pos_controller" params="jname topic_name p cmd_lim init_pos">
     <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
@@ -334,6 +334,21 @@
     </plugin>
   </xacro:macro>
 
+  <!-- 双指夹爪平移关节：采用真机同构的柔顺力限幅位置控制（±7.5N 恒力闭合），
+       夹住任意尺寸工件时被刚体自然阻挡停住，抓空/滑落时合拢到底，支持纯关节宽度反馈判据！ -->
+  <xacro:macro name="gz_gripper_force_controller" params="jname topic_name p d f_lim init_pos">
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>${jname}</joint_name>
+      <topic>${topic_name}</topic>
+      <p_gain>${p}</p_gain>
+      <i_gain>0.0</i_gain>
+      <d_gain>${d}</d_gain>
+      <cmd_max>${f_lim}</cmd_max>
+      <cmd_min>${-f_lim}</cmd_min>
+      <initial_position>${init_pos}</initial_position>
+    </plugin>
+  </xacro:macro>
+
   <gazebo>
     <xacro:gz_pos_controller jname="joint_1" topic_name="/arm/joint_1/cmd_pos" p="6.0" cmd_lim="2.5" init_pos="0.0"/>
     <xacro:gz_pos_controller jname="joint_2" topic_name="/arm/joint_2/cmd_pos" p="6.0" cmd_lim="2.2" init_pos="-0.2795"/>
@@ -341,8 +356,8 @@
     <xacro:gz_pos_controller jname="joint_4" topic_name="/arm/joint_4/cmd_pos" p="6.0" cmd_lim="2.5" init_pos="1.1634"/>
     <xacro:gz_pos_controller jname="joint_5" topic_name="/arm/joint_5/cmd_pos" p="6.0" cmd_lim="3.0" init_pos="0.0"/>
     <xacro:gz_pos_controller jname="joint_6" topic_name="/arm/joint_6/cmd_pos" p="6.0" cmd_lim="3.0" init_pos="0.0"/>
-    <xacro:gz_pos_controller jname="finger_left_joint"  topic_name="/arm/finger_left/cmd_pos"  p="10.0" cmd_lim="0.16" init_pos="0.036"/>
-    <xacro:gz_pos_controller jname="finger_right_joint" topic_name="/arm/finger_right/cmd_pos" p="10.0" cmd_lim="0.16" init_pos="0.036"/>
+    <xacro:gz_gripper_force_controller jname="finger_left_joint"  topic_name="/arm/finger_left/cmd_pos"  p="320.0" d="1.2" f_lim="7.5" init_pos="0.036"/>
+    <xacro:gz_gripper_force_controller jname="finger_right_joint" topic_name="/arm/finger_right/cmd_pos" p="320.0" d="1.2" f_lim="7.5" init_pos="0.036"/>
 
     <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">
       <topic>/joint_states</topic>

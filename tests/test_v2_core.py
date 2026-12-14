@@ -18,6 +18,7 @@ import numpy as np
 import yaml
 
 from src.behavior_tree import ActionLeaf, Blackboard, Fallback, RetryDecorator, Sequence, Status, TimeoutDecorator
+from src.grasp_feedback_verifier import verify_gripper_holding, verify_visual_in_sort_zone
 from src.grasp_pose_estimator import estimate_grasp_orientation
 from src.realtime_stream import VideoCaptureCamera
 from src.task_planner import TaskCommandPlanner
@@ -143,10 +144,43 @@ def test_quick_labeler_export_relative_dataset() -> None:
     print("[PASS] quick_labeler YOLO 坐标归一化、断点续标与相对路径 dataset.yaml 导出验证通过！")
 
 
+def test_grasp_feedback_verifier_gripper_and_vision() -> None:
+    # 1. 夹爪宽度反馈校验：正常夹住茶包 (50mm) 与最窄绿零件盒 (36mm) -> 未合拢到底 = holding
+    hold_tea = verify_gripper_holding(0.0220, 0.0218)
+    assert hold_tea.holding is True and 46.0 <= hold_tea.inner_gap_mm <= 49.0
+    hold_box = verify_gripper_holding(0.0160, 0.0158)
+    assert hold_box.holding is True and 35.0 <= hold_box.inner_gap_mm <= 37.0
+
+    # 2. 抓空或搬运途中滑落 -> 力控双指合拢到底 (q≈0.002m, 内距≈8mm) -> holding=False
+    missed = verify_gripper_holding(0.0021, 0.0022)
+    assert missed.holding is False and missed.inner_gap_mm < 15.0
+
+    # 3. 夹爪停在全开位未闭合或单指卡死严重不对称 -> holding=False
+    stuck_open = verify_gripper_holding(0.0378, 0.0380)
+    assert stuck_open.holding is False
+    asym = verify_gripper_holding(0.0020, 0.0250)
+    assert asym.holding is False
+
+    # 4. 俯拍相机二次视觉入框校验：落入左侧分拣框 (0.22, -0.18) vs 滚出框外
+    dets_ok = [{"class_name": "remote_control", "conf": 0.68, "pose_m": [0.232, -0.174, 0.028]}]
+    vis_ok = verify_visual_in_sort_zone(dets_ok, "remote_control", (0.22, -0.18))
+    assert vis_ok.in_box is True and vis_ok.detected is True and vis_ok.offset_mm is not None and vis_ok.offset_mm < 20.0
+
+    dets_out = [{"class_name": "remote_control", "conf": 0.72, "pose_m": [0.295, -0.045, 0.028]}]
+    vis_out = verify_visual_in_sort_zone(dets_out, "remote_control", (0.22, -0.18))
+    assert vis_out.in_box is False and vis_out.detected is True
+
+    dets_low = [{"class_name": "remote_control", "conf": 0.12, "pose_m": [0.220, -0.180, 0.028]}]
+    vis_low = verify_visual_in_sort_zone(dets_low, "remote_control", (0.22, -0.18), min_conf=0.25)
+    assert vis_low.in_box is False and vis_low.detected is False
+    print("[PASS] 真机同构夹爪关节宽度判据与俯拍相机二次视觉入框判据验证通过！")
+
+
 if __name__ == "__main__":
     test_grasp_pose_estimator_rotated_blocks()
     test_behavior_tree_primitives_and_timeout()
     test_chinese_task_planner_and_skill_registry()
     test_video_capture_camera_reads_real_mp4()
     test_quick_labeler_export_relative_dataset()
+    test_grasp_feedback_verifier_gripper_and_vision()
     print("\n🎉 V2.0 全部新增核心模块单元测试通过！")

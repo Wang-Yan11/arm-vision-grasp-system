@@ -1,9 +1,9 @@
-"""V2.0 真实 Gazebo Harmonic 3D 物理抓取多轮随机 Benchmark 评测节点。
+"""V2.0 真实 Gazebo Harmonic 3D 物理抓取多轮随机 Benchmark 独立评测裁判节点。
 
-零脚本造假、100% 真实物理验证：
+零脚本造假、被测控制链路与评测裁判完全物理隔离：
 1. 每轮自动调用 `spawn_random_scene --reset --seed <k>` 在真实木纹桌面随机刷新 4 类 3D 工件位姿；
-2. 通过真实 ROS 2 Action `/grasp/pick_and_place` 驱动 6-DOF 机械臂执行视觉识别 -> OBB 偏航角 -> 标定 -> 逆运动学抓放；
-3. 读取 Gazebo `/model/<target>/pose` 真实物理位姿，客观检验抬升高度 (`z >= 0.080m`) 与最终分拣落点误差 (mm)；
+2. 通过真实 ROS 2 Action `/grasp/pick_and_place` 驱动零真值依赖的 6-DOF 机械臂控制节点（仅靠夹爪关节宽度 + 俯拍相机闭环）；
+3. 仅在本评测脚本中订阅 Gazebo `/model/<target>/pose` 作为独立第三方物理裁判，实时记录每轮真实峰值抬升高度 (`z >= 0.080m`) 与最终分拣落点误差 (mm)；
 4. 自动输出客观统计报告 `outputs/v2_gazebo_physics_benchmark.json`！
 """
 
@@ -39,6 +39,7 @@ class GazeboPhysicsBenchmarkNode(Node):
         self.objects = REAL_DESK_OBJECTS if mode == "real_desk" else SIM_OBJECTS
         self.client = ActionClient(self, PickAndPlace, "/grasp/pick_and_place")
         self.poses: dict[str, tuple[float, float, float]] = {}
+        self.episode_peak_z: dict[str, float] = {}
 
         for name in self.objects:
             self.create_subscription(
@@ -49,7 +50,10 @@ class GazeboPhysicsBenchmarkNode(Node):
             )
 
     def _on_pose(self, name: str, msg: Pose) -> None:
-        self.poses[name] = (float(msg.position.x), float(msg.position.y), float(msg.position.z))
+        px, py, pz = float(msg.position.x), float(msg.position.y), float(msg.position.z)
+        self.poses[name] = (px, py, pz)
+        if pz > self.episode_peak_z.get(name, 0.0):
+            self.episode_peak_z[name] = pz
 
     def _spin_sleep(self, sec: float) -> None:
         end = time.monotonic() + sec
@@ -85,6 +89,7 @@ class GazeboPhysicsBenchmarkNode(Node):
                 check=False,
             )
             self._spin_sleep(1.5)  # 等待刚体落地静止并刷新 6 Hz 俯拍视觉
+            self.episode_peak_z[target] = 0.0  # 重置本轮独立物理裁判观测到的峰值抬升高度
 
             t0 = time.monotonic()
             goal = PickAndPlace.Goal()
@@ -109,8 +114,9 @@ class GazeboPhysicsBenchmarkNode(Node):
 
             self._spin_sleep(0.6)
             final_xyz = self.poses.get(target, (0.0, 0.0, 0.0))
+            true_lifted_z = float(self.episode_peak_z.get(target, final_xyz[2]))
             place_err_mm = round(math.hypot(final_xyz[0] - sx, final_xyz[1] - sy) * 1000.0, 1)
-            physically_placed = bool(res.success and res.lifted_height_m >= 0.080 and place_err_mm <= 95.0)
+            physically_placed = bool(res.success and true_lifted_z >= 0.080 and place_err_mm <= 95.0)
 
             rec = {
                 "episode": ep,
@@ -119,7 +125,7 @@ class GazeboPhysicsBenchmarkNode(Node):
                 "sort_zone": zone,
                 "status_code": res.status_code,
                 "attempts_used": int(res.attempts_used),
-                "lifted_height_m": round(float(res.lifted_height_m), 4),
+                "lifted_height_m": round(true_lifted_z, 4),
                 "final_xyz_m": [round(v, 4) for v in final_xyz],
                 "placement_error_mm": place_err_mm,
                 "physically_placed": physically_placed,
